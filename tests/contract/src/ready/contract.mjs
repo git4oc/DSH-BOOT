@@ -5,8 +5,10 @@
  *   - 逐字段负例（删字段/错类型/违反大小关系）各至少一条，断言域拒绝 ready（`ENG-029` 判据②）
  *   - `trainVersion` 缺失/为数组/含两个值 ⇒ `EVO_TRAIN_VERSION_AMBIGUOUS`（`ENG-025`/`ENG-036`）
  *   - 域内上报"全绿"但域外证据不符时，域【仍被拒绝】（`SEC-044`：门禁不是自证）
- *   - 用 A 域令牌以 B 租户身份发请求 ⇒ 被拒且产生硬审计（`SEC-008`/§4.2.1）
+ *   - 域令牌绑定：A 域令牌以 B 租户身份发请求 ⇒ 被拒且产生硬审计（`SEC-008`/§4.2.1）
  *   - 域外证据四类摘要非空 + 每次域创建留证 + 哈希链（`PC-007`/`GATE-002` 条件 4）
+ *   - 审计数组有界：超限淘汰最旧 + 淘汰计数可观察（P0-1a）
+ *   - getTokenAudits(tenantId) 租户级隔离读取；无参全量口径不变（P0-1a）
  */
 
 import { readFileSync } from "node:fs";
@@ -26,6 +28,8 @@ import {
   issueDomainToken,
   verifyDomainToken,
   getTokenAudits,
+  getTokenAuditEvictions,
+  TOKEN_AUDITS_MAX,
 } from "../../../../packages/control-plane/src/token/domain-token.ts";
 import { createGatewayStub, listenStub } from "../../../../packages/reverse-gateway/src/stub/index.ts";
 
@@ -290,6 +294,48 @@ async function main() {
       `port=0 临时端口=${ephemeralPort}，selfCheck 对实际绑定端口执行且全过=${selfCheck.verdict === "pass"}${selfCheck.problems.length > 0 ? `，problems=${selfCheck.problems.join("；")}` : ""}（ENG-043/ENG-044 桩自检）`,
     );
     await stub.close();
+  }
+
+  // ── 10. P0-1a：审计数组有界——超限淘汰最旧 + 淘汰计数可观察（诚实披露）──────
+  {
+    const totalBefore = getTokenAudits().length;
+    const evictedBefore = getTokenAuditEvictions();
+    const pushed = TOKEN_AUDITS_MAX + 5; // 注入超限 5 条，触发最旧淘汰
+    for (let i = 0; i < pushed; i += 1) {
+      issueDomainToken({ tenantId: `tenant-flood-${i}`, isolationGroupId: "iso-1", ttlSeconds: 1, secret: "test-secret" });
+    }
+    const totalAfter = getTokenAudits().length;
+    const evicted = getTokenAuditEvictions() - evictedBefore;
+    const bounded = TOKEN_AUDITS_MAX === 10000 && totalAfter === TOKEN_AUDITS_MAX;
+    const conservation = evicted === totalBefore + pushed - totalAfter;
+    record(
+      "TOKEN-AUDITS-BOUNDED",
+      bounded && conservation,
+      `TOKEN_AUDITS_MAX=${TOKEN_AUDITS_MAX}，注入 ${pushed} 条后留存 ${totalAfter} 条（==上限）=${bounded}，淘汰 ${evicted} 条（守恒：留存 ${totalBefore} + 注入 ${pushed} − 留存 ${totalAfter}）=${conservation}（P0-1a：审计数组有界且淘汰可观察，不假称"全量留存"）`,
+    );
+  }
+
+  // ── 11. P0-1a：getTokenAudits(tenantId) 租户级隔离读取（无参全量口径不变）────
+  {
+    const issuedA = issueDomainToken({ tenantId: "tenant-iso-a", isolationGroupId: "iso-1", ttlSeconds: 300, secret: "test-secret" });
+    issueDomainToken({ tenantId: "tenant-iso-b", isolationGroupId: "iso-1", ttlSeconds: 300, secret: "test-secret" });
+    verifyDomainToken(issuedA.token, "tenant-iso-c", { secret: "test-secret" }); // claimed=C, bound=A ⇒ 对 A 可见
+    issueDomainToken({ tenantId: "tenant-iso-c", isolationGroupId: "iso-1", ttlSeconds: 300, secret: "test-secret" }); // 仅 C 可见
+    const forA = getTokenAudits("tenant-iso-a");
+    const forB = getTokenAudits("tenant-iso-b");
+    const forUnknown = getTokenAudits("tenant-no-such");
+    const all = [...getTokenAudits()];
+    const aFiltered = forA.length === 2 && forA.every((a) => a.claimedTenantId === "tenant-iso-a" || a.boundTenantId === "tenant-iso-a");
+    const crossVisibleToA = forA.some((a) => a.event === "token.cross_tenant_rejected" && a.claimedTenantId === "tenant-iso-c" && a.boundTenantId === "tenant-iso-a");
+    const bIsolated = forB.length === 1 && forB[0].claimedTenantId === "tenant-iso-b" && forB[0].boundTenantId === "tenant-iso-b";
+    const unknownEmpty = forUnknown.length === 0;
+    const noArgUnchanged = all.some((a) => a.claimedTenantId === "tenant-iso-c" && a.boundTenantId === "tenant-iso-c") &&
+      new Set(all.map((a) => a.claimedTenantId)).size > 3;
+    record(
+      "TOKEN-AUDITS-TENANT-FILTER",
+      aFiltered && crossVisibleToA && bIsolated && unknownEmpty && noArgUnchanged,
+      `tenant-iso-a 视角 ${forA.length} 条且均命中该租户=${aFiltered}，跨租户拒绝记录（claimed=C, bound=A）对 A 可见=${crossVisibleToA}，tenant-iso-b 视角隔离（${forB.length} 条）=${bIsolated}，未知租户 0 条=${unknownEmpty}，无参调用全量口径不变（含仅 C 可见记录）=${noArgUnchanged}（P0-1a：租户级隔离读取，无参行为不变）`,
+    );
   }
 }
 

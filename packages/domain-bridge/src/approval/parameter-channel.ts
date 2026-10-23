@@ -17,6 +17,14 @@ export const ARGS_MAX_DEPTH = 8;
 export const ARGS_MAX_ARRAY_ITEMS = 100;
 export const ARGS_MAX_KEYS = 256;
 
+/**
+ * 回补记录容量上限（P0-1b）：进程内 `records` 有界，防无界增长内存泄漏。
+ * 分级淘汰：仅**已决议**记录（`approvalStatus !== "pending"`）可被淘汰
+ * （按 Map 插入序淘汰最旧）；**pending 记录永不淘汰**——回补查询（`SEC-DOC-06` §5）
+ * 与按用户聚合待审批（A-10）的语义依赖它，不可静默丢弃。
+ */
+export const RECORDS_MAX = 10_000;
+
 /** 键级脱敏规则（落配置；缺省 = `SEC-DOC-06` §2.1 固定集合）。 */
 export interface RedactionRules {
   exactKeys: readonly string[];
@@ -265,6 +273,8 @@ export function argsDeliverable(toolName: string, args: unknown, callId: string 
 export class ApprovalParameterChannel {
   private seq = 0;
   private readonly records = new Map<string, BackfillRecord>();
+  /** 已淘汰的已决议记录数（P0-1b：淘汰可观察）。 */
+  private evictedTotal = 0;
   private readonly rules: RedactionRules;
   private readonly auditEndpoint: string;
   private readonly now: () => Date;
@@ -280,6 +290,27 @@ export class ApprovalParameterChannel {
     this.rules = options.redactionRules ?? DEFAULT_REDACTION_RULES;
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  /**
+   * 淘汰检查（P0-1b）：超限时按 Map 插入序淘汰最旧的**已决议**记录；
+   * `pending` 记录永不淘汰（回补/待审批聚合语义依赖它）。
+   */
+  private evictDecidedIfNeeded(): void {
+    if (this.records.size <= RECORDS_MAX) return;
+    for (const key of this.records.keys()) {
+      if (this.records.size <= RECORDS_MAX) break;
+      const record = this.records.get(key);
+      if (record && record.approvalStatus !== "pending") {
+        this.records.delete(key);
+        this.evictedTotal += 1;
+      }
+    }
+  }
+
+  /** 已淘汰的回补记录数（P0-1b：淘汰可观察——诚实披露，不假称"全量留存"）。 */
+  get evictedCount(): number {
+    return this.evictedTotal;
   }
 
   private nextSeq(): number {
@@ -322,6 +353,7 @@ export class ApprovalParameterChannel {
       outcomeReasonCode: null,
     };
     this.records.set(`${context.sessionId}/${context.turnId}/${callId}`, record);
+    this.evictDecidedIfNeeded(); // P0-1b：超限触发淘汰检查（仅已决议记录可被淘汰）
     return true;
   }
 
@@ -346,6 +378,7 @@ export class ApprovalParameterChannel {
       record.decidedAt = this.now().toISOString();
       record.decidedByRole = decidedByRole;
       record.outcomeReasonCode = outcomeReasonCode;
+      this.evictDecidedIfNeeded(); // P0-1b：决议落库后触发淘汰检查
     }
   }
 

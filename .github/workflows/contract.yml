@@ -2,10 +2,11 @@ name: contract
 
 # 自建契约测试套件与内核 .d.ts 快照门禁（ENG-031 / ENG-032 / ENG-033 / ENG-034 / ENG-035 / ENG-051 / ENG-052）
 #
-#   contract      —— A–F 六项（node --test）+ 全部契约脚本，强制全量（ENG-031 判据④ / ENG-051 判据①）
+#   contract      —— A–F 六项（node --test）+ 全部 11 个契约脚本套件，强制全量（ENG-031 判据④ / ENG-051 判据① / P0-2）
+#   typecheck     —— tsc --noEmit 类型检查（P0-3：类型回归须被 CI 拦截）
 #   snapshot      —— 只读快照 diff（ENG-032 判据② / ENG-052：CI 不得自动改写快照）
 #   gate-006      —— 三行状态 contract=pass snapshot.diffLines=0 mixedVersions=0（ENG-035 判据①）
-#   upgrade-gate  —— contract → snapshot:diff → gate-006 顺序执行（ENG-034 判据①）
+#   upgrade-gate  —— contract → snapshot:diff → gate-006 顺序执行，typecheck 为先决条件（ENG-034 判据① / P0-3）
 #
 # 路径过滤：对 persistence/snapshot/ready 路径强制全量，不得只跑受影响子集（ENG-051 判据①）。
 # 路径过滤配置由 tools/check-ci-paths.mjs 断言（缺全量即失败）。
@@ -59,6 +60,8 @@ jobs:
         run: node --test tests/contract/src/persistence/contract.test.mjs
 
       # 完整套件：强制全量，不得只跑受影响子集（ENG-051 判据①）
+      # 全部 11 个契约脚本：llm → tools → approval → ready + persistence-l1 → persistence-l2
+      # → pool → identity-quota → registry → session-ops → lifecycle（P0-2：7 套件接入 CI）
       - name: 契约脚本全量
         run: |
           pnpm contract:llm
@@ -66,10 +69,34 @@ jobs:
           pnpm contract:approval
           pnpm contract:ready
           pnpm fixtures:selftest
+          pnpm contract:persistence-l1
+          pnpm contract:persistence-l2
+          pnpm contract:pool
+          pnpm contract:identity-quota
+          pnpm contract:registry
+          pnpm contract:session-ops
+          pnpm contract:lifecycle
 
       - name: 汇总
         if: success()
-        run: echo "contract: A..F 全通过"
+        run: echo "contract: A..F + 全部 11 套件全通过"
+
+  typecheck:
+    name: 类型检查 tsc --noEmit（P0-3）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # typecheck 依赖 devDependencies（typescript/@types/node），先安装依赖再检查
+      # （P0-3：类型回归如可选参数引入的错误须被 CI 拦截）
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm typecheck
 
   snapshot:
     name: 内核 .d.ts 快照 diff（ENG-032 / ENG-052）
@@ -101,7 +128,7 @@ jobs:
   upgrade-gate:
     name: 升级门禁 contract → snapshot:diff → gate-006（ENG-034）
     runs-on: ubuntu-latest
-    needs: [contract, snapshot, gate-006]
+    needs: [contract, snapshot, gate-006, typecheck]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

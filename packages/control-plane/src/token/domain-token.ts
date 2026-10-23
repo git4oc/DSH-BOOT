@@ -31,7 +31,25 @@ export interface TokenAudit {
   readonly at: string;
 }
 
+/**
+ * 审计容量上限（P0-1a）：进程级审计数组有界，防无界增长内存泄漏。
+ * 超限淘汰最旧记录；淘汰数经 `getTokenAuditEvictions()` 可观察
+ * （诚实披露，不假称"全量留存"，审计 fail-closed 文化不回退）。
+ */
+export const TOKEN_AUDITS_MAX = 10_000;
+
 const audits: TokenAudit[] = [];
+/** 已淘汰的最旧审计记录数（P0-1a：淘汰可观察）。 */
+let evicted = 0;
+
+/** 追加审计记录：超限即淘汰最旧（数组首条），保持数组长度 ≤ `TOKEN_AUDITS_MAX`。 */
+function recordAudit(audit: TokenAudit): void {
+  audits.push(audit);
+  while (audits.length > TOKEN_AUDITS_MAX) {
+    audits.shift();
+    evicted += 1;
+  }
+}
 
 function hmac(payload: string, secret: string): string {
   return createHmac("sha256", secret).update(payload).digest("hex");
@@ -57,7 +75,7 @@ export function issueDomainToken(options: {
     expiresAt: now + options.ttlSeconds * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  audits.push({ event: "token.issued", claimedTenantId: options.tenantId, boundTenantId: options.tenantId, at: new Date(now).toISOString() });
+  recordAudit({ event: "token.issued", claimedTenantId: options.tenantId, boundTenantId: options.tenantId, at: new Date(now).toISOString() });
   return { token: `${encoded}.${hmac(encoded, options.secret)}`, payload };
 }
 
@@ -70,7 +88,7 @@ export function verifyDomainToken(
   const now = (options.now ?? Date.now)();
   const dot = token.lastIndexOf(".");
   if (dot < 0) {
-    audits.push({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
+    recordAudit({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
     return { ok: false, reason: "token 格式非法：拒绝（SEC-008）" };
   }
   const encoded = token.slice(0, dot);
@@ -79,29 +97,40 @@ export function verifyDomainToken(
   const provided = Buffer.from(signature, "utf8");
   const expectedBuf = Buffer.from(expected, "utf8");
   if (provided.length !== expectedBuf.length || !timingSafeEqual(provided, expectedBuf)) {
-    audits.push({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
+    recordAudit({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
     return { ok: false, reason: "token 签名校验失败：拒绝（SEC-008）" };
   }
   let payload: DomainTokenPayload;
   try {
     payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as DomainTokenPayload;
   } catch {
-    audits.push({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
+    recordAudit({ event: "token.signature_rejected", claimedTenantId, boundTenantId: null, at: new Date(now).toISOString() });
     return { ok: false, reason: "token 载荷不可解析：拒绝（SEC-008）" };
   }
   if (payload.expiresAt < now) {
-    audits.push({ event: "token.expired_rejected", claimedTenantId, boundTenantId: payload.tenantId, at: new Date(now).toISOString() });
+    recordAudit({ event: "token.expired_rejected", claimedTenantId, boundTenantId: payload.tenantId, at: new Date(now).toISOString() });
     return { ok: false, reason: "token 已过期：拒绝（SEC-008）" };
   }
   if (payload.tenantId !== claimedTenantId) {
     // 不一致即拒绝并硬审计（`SEC-008`：防域冒充其他租户）。
-    audits.push({ event: "token.cross_tenant_rejected", claimedTenantId, boundTenantId: payload.tenantId, at: new Date(now).toISOString() });
+    recordAudit({ event: "token.cross_tenant_rejected", claimedTenantId, boundTenantId: payload.tenantId, at: new Date(now).toISOString() });
     return { ok: false, reason: `请求租户 ${claimedTenantId} != 令牌租户 ${payload.tenantId}：拒绝（§4.2.1 域令牌绑定）` };
   }
   return { ok: true };
 }
 
-/** 硬审计记录（最小审计集口径，`SEC-069`/`SEC-070`）。 */
-export function getTokenAudits(): readonly TokenAudit[] {
-  return audits;
+/**
+ * 硬审计记录（最小审计集口径，`SEC-069`/`SEC-070`）。
+ *
+ * 可选 `tenantId`（P0-1a 租户级隔离读取）：传入时仅返回 `claimedTenantId`/
+ * `boundTenantId` 命中该租户的记录；**无参调用保持全量口径不变**（控制面侦探用途）。
+ */
+export function getTokenAudits(tenantId?: string): readonly TokenAudit[] {
+  if (tenantId === undefined) return audits;
+  return audits.filter((a) => a.claimedTenantId === tenantId || a.boundTenantId === tenantId);
+}
+
+/** 已淘汰的最旧审计记录数（P0-1a：淘汰可观察——诚实披露，不假称"全量留存"）。 */
+export function getTokenAuditEvictions(): number {
+  return evicted;
 }

@@ -1,6 +1,9 @@
 /**
  * Session Router、历史查询、保留/删除与取证契约（`GATE-005` 相关验收；§5.4/§7.5/§7.6）。
  *
+ * 验收项（P0-1c）：会话索引有界——INDEX_MAX_PER_TENANT 超限按 revisedAt 淘汰最旧；
+ * evictSession 域外索引删除位（与三正交语义配套）。
+ *
  * 直跑入口（进程内 test()，与既有契约套件同一模式）。
  */
 
@@ -12,6 +15,7 @@ import {
   WormAuditLog,
   RetentionService,
   RETENTION_INVENTORY,
+  INDEX_MAX_PER_TENANT,
   orthogonalSemantics,
 } from "../../../../packages/control-plane/src/session-ops/session-ops.ts";
 
@@ -156,4 +160,32 @@ test("P4-5: 三个正交语义——:unregister ≠ DELETE ≠ 删会话历史�
   const workspaceFiles = ["a.jsonl", "b.jsonl"];
   const listed = workspaceFiles.map((f) => ({ name: f, readable: true }));
   assert.ok(listed.every((f) => f.readable === true));
+});
+
+test("P4-6: 会话索引有界（P0-1c）——INDEX_MAX_PER_TENANT 超限按 revisedAt 淘汰最旧 + evictSession 域外索引删除位", () => {
+  const router = new SessionRouter();
+  const route = { tenantId: "tenant-cap", isolationGroupId: "ig-1" };
+  // 超限淘汰：注入 INDEX_MAX_PER_TENANT + 3 条 ⇒ 最旧（revisedAt 最小）条目被淘汰，每租户列表有界
+  assert.equal(INDEX_MAX_PER_TENANT, 10000);
+  const pushed = INDEX_MAX_PER_TENANT + 3;
+  for (let i = 0; i < pushed; i += 1) {
+    router.indexSession(route, `s-cap-${i}`, "p-1");
+  }
+  const page = router.queryIndex(route, 0, pushed);
+  assert.equal(page.length, INDEX_MAX_PER_TENANT); // 列表有界
+  const survived = new Set(page.map((e) => e.sessionId));
+  assert.ok(!survived.has("s-cap-0")); // 最旧条目被淘汰
+  assert.ok(!survived.has("s-cap-1"));
+  assert.ok(!survived.has("s-cap-2"));
+  assert.ok(survived.has(`s-cap-${pushed - 1}`)); // 最新条目留存
+  // 其他租户索引不受影响（每租户独立有界）
+  const otherRoute = { tenantId: "tenant-other", isolationGroupId: "ig-1" };
+  router.indexSession(otherRoute, "s-other-1", "p-1");
+  assert.equal(router.queryIndex(otherRoute, 0, 10).length, 1);
+  // evictSession：域外索引删除位（与「移除注册 ≠ 删除数据 ≠ 删会话历史」三正交语义配套）
+  assert.equal(router.evictSession(route, "s-cap-3"), true);
+  assert.ok(!new Set(router.queryIndex(route, 0, pushed).map((e) => e.sessionId)).has("s-cap-3"));
+  assert.equal(router.queryIndex(route, 0, pushed).length, INDEX_MAX_PER_TENANT - 1);
+  assert.equal(router.evictSession(route, "s-cap-nope"), false); // 不存在的会话
+  assert.equal(router.evictSession({ tenantId: "tenant-none", isolationGroupId: "ig" }, "s-x"), false); // 未知路由键
 });

@@ -2,8 +2,9 @@
  * CI 路径过滤检查（`ENG-051` 判据①）。
  *
  * CI job `contract` 对 `packages/domain-bridge/src/persistence/**`、`tools/snapshot/**`、
- * `packages/control-plane/src/ready/**` 的改动**强制全量**（完整套件 + 快照 diff），
- * **不得**只跑受影响子集——路径过滤配置由本检查脚本断言（缺全量即失败）。
+ * `packages/control-plane/src/ready/**` 的改动**强制全量**（全部 11 个契约脚本套件 +
+ * fixtures 自检 + 快照 diff），**不得**只跑受影响子集——路径过滤与完整套件口径
+ * 由本检查脚本断言（缺全量即失败，P0-2：REQUIRED_STEPS 与 workflow 口径同步）。
  */
 
 import { readFileSync, existsSync } from "node:fs";
@@ -20,7 +21,8 @@ if (!existsSync(workflowPath)) {
 const workflow = readFileSync(workflowPath, "utf8");
 const problems = [];
 
-// ① contract job 必须运行完整套件（全部契约脚本 + node --test 的 A–F），不得只跑子集。
+// ① contract job 必须运行完整套件（全部 11 个契约脚本 + fixtures:selftest + node --test 的 A–F），
+//    不得只跑子集，缺任一套件即检查失败（口径与 workflow「契约脚本全量」步骤一致，P0-2）。
 const REQUIRED_STEPS = [
   "node --test tests/contract/src/persistence/contract.test.mjs",
   "pnpm contract:llm",
@@ -28,6 +30,13 @@ const REQUIRED_STEPS = [
   "pnpm contract:approval",
   "pnpm contract:ready",
   "pnpm fixtures:selftest",
+  "pnpm contract:persistence-l1",
+  "pnpm contract:persistence-l2",
+  "pnpm contract:pool",
+  "pnpm contract:identity-quota",
+  "pnpm contract:registry",
+  "pnpm contract:session-ops",
+  "pnpm contract:lifecycle",
 ];
 const contractJobMatch = workflow.match(/jobs:([\s\S]*)/);
 const contractJob = contractJobMatch ? contractJobMatch[1] : "";
@@ -74,4 +83,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
-console.log("CI 路径过滤检查通过：contract job 强制全量（完整套件 + 三条强制路径 + 只读快照校验）（ENG-051 判据① / ENG-052）");
+console.log("CI 路径过滤检查通过：contract job 强制全量（全部 11 契约脚本 + 三条强制路径 + 只读快照校验）（ENG-051 判据① / ENG-052）");

@@ -21,6 +21,12 @@ export interface RouteKey {
   readonly isolationGroupId: string;
 }
 
+/**
+ * 每租户会话索引容量上限（P0-1c）：自建索引有界，防无界增长内存泄漏。
+ * 超限淘汰列表中 `revisedAt` 最旧条目；单条删除经 `evictSession` 接口（域外索引删除位）。
+ */
+export const INDEX_MAX_PER_TENANT = 10_000;
+
 export class SessionRouter {
   private readonly index = new Map<string, { sessionId: string; presetId: string; revisedAt: number }[]>();
   private readonly readyConnectors = new Map<string, boolean>();
@@ -47,7 +53,29 @@ export class SessionRouter {
   indexSession(route: RouteKey, sessionId: string, presetId: string): void {
     const list = this.index.get(this.key(route)) ?? [];
     list.push({ sessionId, presetId, revisedAt: Date.now() });
+    // 容量上限（P0-1c）：超限淘汰 `revisedAt` 最旧条目——每租户列表有界，不无限增长。
+    if (list.length > INDEX_MAX_PER_TENANT) {
+      let oldest = 0;
+      for (let i = 1; i < list.length; i += 1) {
+        if (list[i].revisedAt < list[oldest].revisedAt) oldest = i;
+      }
+      list.splice(oldest, 1);
+    }
     this.index.set(this.key(route), list);
+  }
+
+  /**
+   * 域外索引删除位（P0-1c）：与「移除注册(:unregister) ≠ 删除数据(DELETE) ≠ 删会话历史」
+   * 三正交语义配套——仅移除域外自建索引中的条目，不触及内核数据与会话历史。
+   * 返回是否有条目被移除。
+   */
+  evictSession(route: RouteKey, sessionId: string): boolean {
+    const list = this.index.get(this.key(route));
+    if (!list) return false;
+    const at = list.findIndex((e) => e.sessionId === sessionId);
+    if (at < 0) return false;
+    list.splice(at, 1);
+    return true;
   }
 
   /** 索引分页查询（域外自建，`ENG-020` 归属）。 */

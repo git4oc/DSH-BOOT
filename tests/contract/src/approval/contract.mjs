@@ -10,12 +10,14 @@
  *   - 通道不可达 ⇒ unavailable（fail-closed，`ENG-009` 判据①）；词表闭合（判据②）
  *   - 键级脱敏 + 体积上限 + 摘要稳定性（`SEC-058` 判据 / `SEC-DOC-06` A-02）
  *   - 三层截止时间进 Profile：T_a < T_turn 且 T_m < T_turn，T_turn ≤ 15 min（`ENG-011` 判据②）
+ *   - records 有界：仅已决议记录淘汰、pending 永不淘汰、淘汰数可观察（P0-1b）
  */
 
 import { readFileSync, statSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
+import assert from "node:assert/strict";
 import { createApprovalHarness } from "../../fixtures/approval/approval-harness.ts";
 import {
   APPROVAL_OUTCOMES,
@@ -25,6 +27,7 @@ import {
   canonicalSerialize,
   registerApprovalResponder,
 } from "../../../../packages/domain-bridge/src/approval/index.ts";
+import { RECORDS_MAX } from "../../../../packages/domain-bridge/src/approval/parameter-channel.ts";
 import { registerTool } from "../../../../packages/domain-bridge/src/register.ts";
 import { BridgeTelemetry } from "../../../../packages/domain-bridge/src/tools.ts";
 import { validateDeadlines } from "../../../../packages/control-plane/src/profile/validate.ts";
@@ -401,6 +404,37 @@ async function main() {
       "JCS-DAG-SERIALIZABLE",
       dagOk && circularRejected && payload.redacted === true,
       `DAG 共享引用可序列化=${dagOk}，循环引用仍拒绝=${circularRejected}，DAG 载荷 redacted=true（命中 token 键级规则）=${payload.redacted === true}（SEC-058/F-1：循环 ≠ 共享）`,
+    );
+  }
+
+  // ── 14. P0-1b：records 有界——仅已决议记录淘汰、pending 永不淘汰、淘汰数可观察 ──
+  {
+    // 独立通道实例 + 桩 fetch（域外上报固定 200），不污染其他测试的通道状态
+    const stubFetch = async () => new Response(null, { status: 200 });
+    const channel = new ApprovalParameterChannel({ auditEndpoint: "http://127.0.0.1:1/internal/kernel/tool-audit", fetchImpl: stubFetch });
+    const capContext = { ...DOMAIN, sessionId: "s-cap", turnId: "t-cap" };
+    assert.equal(RECORDS_MAX, 10000);
+    // 先注入 RECORDS_MAX 条并全部决议（未超限 ⇒ 无淘汰）
+    for (let i = 0; i < RECORDS_MAX; i += 1) {
+      await channel.deliver(capContext, `call-${i}`, "tool_a", { a: 1 });
+    }
+    for (let i = 0; i < RECORDS_MAX; i += 1) {
+      channel.markDecided("s-cap", "t-cap", `call-${i}`, "allowed-once", "approver", "ok");
+    }
+    const noEvictionBelowCap = channel.auditCount === RECORDS_MAX && channel.evictedCount === 0;
+    // 再注入 5 条 pending：超限 ⇒ 仅最旧的**已决议**记录被淘汰，pending 永不淘汰
+    for (let i = RECORDS_MAX; i < RECORDS_MAX + 5; i += 1) {
+      await channel.deliver(capContext, `call-${i}`, "tool_a", { a: 1 });
+    }
+    const evictedOldestGone = [0, 1, 2, 3, 4].every((i) => channel.getBackfill("s-cap", "t-cap", `call-${i}`) === undefined);
+    const newerDecidedKept = channel.getBackfill("s-cap", "t-cap", "call-5")?.approvalStatus === "allowed-once";
+    const pendingNeverEvicted = [RECORDS_MAX, RECORDS_MAX + 4].every((i) =>
+      channel.getBackfill("s-cap", "t-cap", `call-${i}`)?.approvalStatus === "pending");
+    record(
+      "RECORDS-BOUNDED-TIERED-EVICTION",
+      noEvictionBelowCap && channel.auditCount === RECORDS_MAX && channel.evictedCount === 5 &&
+        evictedOldestGone && newerDecidedKept && pendingNeverEvicted,
+      `上限 RECORDS_MAX=${RECORDS_MAX}，未超限无淘汰=${noEvictionBelowCap}，超限后留存 ${channel.auditCount} 条（==上限）且淘汰 ${channel.evictedCount} 条（==5，全为最旧已决议记录）=${evictedOldestGone}，较新已决议记录留存=${newerDecidedKept}，pending 记录永不淘汰=${pendingNeverEvicted}（P0-1b：分级淘汰，回补/待审批聚合语义不回退）`,
     );
   }
 
