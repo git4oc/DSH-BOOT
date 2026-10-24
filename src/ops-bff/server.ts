@@ -1,0 +1,240 @@
+/**
+ * ops-bff HTTP 服务（MVP-1）：无状态 BFF，状态唯一事实源是平台控制面。
+ *
+ * API 面（MVP-1 五件）：
+ *   GET  /health                          健康端点（BFF 存活 + 平台控制面可达性 + 版本）
+ *   POST /api/auth/login                  登录签发用户令牌（鉴权 gate 的一部分）
+ *   GET  /api/overview                    关键指标聚合（会话/审批待决/配额，走平台 API）
+ *   GET  /api/approvals                   审批收件箱（listApprovals 映射；fail-closed 不自动重试）
+ *   POST /api/approvals/:id/decide        审批决策代理（decideApproval 映射；管理动作落 WORM 审计）
+ *   GET  /api/extensions                  扩展注册中心 MVP-1（静态注册表，R1–R7 简化版 fail-closed）
+ *
+ * 平台三种关系（03-技术架构.md §1.1，零 packages 改动）：
+ *   SDK 操作消费 + JWT+RBAC 复用 + WORM 审计写入。
+ */
+import http from "node:http";
+import {
+  authenticate,
+  issueUserToken,
+  OPS_RBAC,
+  verifyPassword,
+  type AuthOutcome,
+} from "./auth.ts";
+import { auditManagementAction, auditReady, createAuditLog } from "./audit.ts";
+import { loadExtensionRegistry } from "./extensions.ts";
+import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces } from "./platform.ts";
+import type { OpsBffConfig } from "./config.ts";
+
+/** BFF 服务依赖（组合根注入）。 */
+export interface OpsBffDeps {
+  readonly config: OpsBffConfig;
+  readonly version: string;
+  readonly fixturesDir: string;
+}
+
+interface JsonBody {
+  [key: string]: unknown;
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+/** 从 Authorization 头提取令牌（Bearer &lt;token&gt; 或裸令牌）。 */
+function bearerToken(req: http.IncomingMessage): string | undefined {
+  const raw = req.headers.authorization;
+  if (raw === undefined || raw.length === 0) return undefined;
+  return raw.startsWith("Bearer ") ? raw.slice("Bearer ".length) : raw;
+}
+
+/** 读取 JSON 请求体（≤ 64 KiB，与平台审批参数 preview 上限对齐）。 */
+function readJsonBody(req: http.IncomingMessage): Promise<JsonBody | undefined> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 65536) {
+        resolve(undefined);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (text.length === 0) return resolve({});
+      try {
+        const parsed = JSON.parse(text) as JsonBody;
+        resolve(typeof parsed === "object" && parsed !== null ? parsed : undefined);
+      } catch {
+        resolve(undefined);
+      }
+    });
+    req.on("error", () => resolve(undefined));
+  });
+}
+
+/** 启动 ops-bff HTTP 服务（监听 127.0.0.1）。 */
+export function createOpsBffServer(deps: OpsBffDeps): http.Server {
+  const { config } = deps;
+  const auditLog = createAuditLog();
+  return http.createServer((req, res) => {
+    void handle(deps, auditLog, req, res).catch((error) => {
+      sendJson(res, 500, { error: "INTERNAL", detail: String(error instanceof Error ? error.message : error) });
+    });
+  });
+
+  async function handle(
+    deps: OpsBffDeps,
+    auditLog: ReturnType<typeof createAuditLog>,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const url = new URL(req.url ?? "/", `http://127.0.0.1:${deps.config.port}`);
+    const pathname = url.pathname;
+
+    // GET /health：BFF 存活 + 平台控制面可达性 + 版本（探针永远 200，可达性在体内如实呈现）。
+    if (pathname === "/health" && req.method === "GET") {
+      const health = await getPlatformHealth(config);
+      sendJson(res, 200, {
+        status: health.reachable ? "ok" : "degraded",
+        version: deps.version,
+        platform: { url: config.platformBaseUrl, reachable: health.reachable, detail: health.detail },
+      });
+      return;
+    }
+
+    // POST /api/auth/login：口令校验（timing-safe）→ signUserToken。
+    if (pathname === "/api/auth/login" && req.method === "POST") {
+      if (config.authSecret === undefined) {
+        sendJson(res, 503, { error: "JWT_CHANNEL_UNCONFIGURED", detail: "OPS_AUTH_SECRET 未注入，用户令牌通道不可用" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body === undefined) {
+        sendJson(res, 400, { error: "BODY_INVALID" });
+        return;
+      }
+      const username = typeof body.username === "string" ? body.username : undefined;
+      const password = typeof body.password === "string" ? body.password : undefined;
+      const role = typeof body.role === "string" ? body.role : "ops-admin";
+      if (username === undefined || !verifyPassword(password, process.env.OPS_AUTH_PASSWORD)) {
+        sendJson(res, 401, { error: "CREDENTIALS_INVALID" });
+        return;
+      }
+      if (!(role in OPS_RBAC.roles)) {
+        sendJson(res, 403, { error: "RBAC_ROLE_UNKNOWN", detail: `已知角色 ${Object.keys(OPS_RBAC.roles).join(", ")}` });
+        return;
+      }
+      sendJson(res, 200, { token: issueUserToken(config, username, role), tokenType: "Bearer", expiresIn: config.userTokenTtlSeconds });
+      return;
+    }
+
+    // /api/* 鉴权 gate：verifyUserToken + rbacCheck（fail-closed，平台拒绝码原样透出）。
+    const auth: AuthOutcome = authenticate(config, bearerToken(req));
+    if (!auth.ok) {
+      sendJson(res, 401, { error: auth.reason ?? "TOKEN_MISSING" });
+      return;
+    }
+
+    // GET /api/overview：关键指标聚合（逐指标如实标注可用性，不伪造数据）。
+    if (pathname === "/api/overview" && req.method === "GET") {
+      const [workspaces, approvals, usage] = await Promise.all([
+        listWorkspaces(config),
+        listApprovals(config),
+        getUsage(config),
+      ]);
+      sendJson(res, 200, {
+        platform: { url: config.platformBaseUrl },
+        metrics: {
+          workspaces: metric(workspaces),
+          approvalsPending: metric(approvals),
+          usage: metric(usage),
+        },
+      });
+      return;
+    }
+
+    // GET /api/approvals：审批收件箱（listApprovals 映射；fail-closed 不自动重试）。
+    if (pathname === "/api/approvals" && req.method === "GET") {
+      const result = await listApprovals(config);
+      if (!result.ok) {
+        sendJson(res, 502, platformUnavailable(result, "/v1/approvals", config.platformBaseUrl));
+        return;
+      }
+      sendJson(res, 200, result.body);
+      return;
+    }
+
+    // POST /api/approvals/:id/decide：审批决策代理（decideApproval 映射；管理动作落 WORM）。
+    const decideMatch = pathname.match(/^\/api\/approvals\/([^/]+)\/decide$/);
+    if (decideMatch !== null && req.method === "POST") {
+      if (auth.claims?.role !== "ops-admin") {
+        // ops-bff 路由级策略（只读角色不做管理动作）；非平台拒绝码，语义见 03-技术架构.md §4.2。
+        sendJson(res, 403, { error: "OPS_ROLE_FORBIDDEN", detail: "审批决策仅 ops-admin 可执行" });
+        return;
+      }
+      // fail-closed 前置：审计通道不可用 = 动作先被拒绝（AUDIT_WORM_UNAVAILABLE）。
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，动作被拒绝（记不下即拒绝）" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body === undefined || typeof body.sessionId !== "string" || body.sessionId.length === 0) {
+        sendJson(res, 400, { error: "BODY_INVALID", detail: "sessionId 必填（decideApproval 路径需 (sessionId, approvalId)）" });
+        return;
+      }
+      const approvalId = decodeURIComponent(decideMatch[1] ?? "");
+      // 审批失败不自动重试：单次平台调用，non-2xx 即 fail-closed 返回。
+      const result = await decideApproval(config, body.sessionId, approvalId, body);
+      if (!result.ok) {
+        sendJson(res, 502, platformUnavailable(result, `/v1/sessions/{id}/approvals/${approvalId}`, config.platformBaseUrl));
+        return;
+      }
+      // 管理动作映射平台 WORM 审计写入（approval 类；append 失败即动作失败）。
+      const audit = auditManagementAction(auditLog, auth.claims, {
+        rawName: `approvals/${approvalId}/decide`,
+        auditClass: "approval",
+      });
+      sendJson(res, 200, { decision: "submitted", approvalId, audit: { hash: audit.hash } });
+      return;
+    }
+
+    // GET /api/extensions：扩展注册中心 MVP-1（静态注册表，R1–R7 简化版 fail-closed）。
+    if (pathname === "/api/extensions" && req.method === "GET") {
+      const registry = loadExtensionRegistry(deps.fixturesDir);
+      sendJson(res, 200, {
+        extensions: registry.entries,
+        rejected: registry.rejected,
+        note: "MVP-1 静态注册表：manifest 源 src/extensions/fixtures/（防腐白名单）；注册 API 与反代在 M3。",
+      });
+      return;
+    }
+
+    sendJson(res, 404, { error: "NOT_FOUND", path: pathname });
+  }
+}
+
+/** 指标聚合的逐项可用性（dev 环境差异如实标注，不伪造数据）。 */
+function metric(result: { ok: boolean; status: number; body: unknown; transportError?: string }): unknown {
+  if (result.ok) return { available: true, data: result.body };
+  return {
+    available: false,
+    platformStatus: result.status,
+    transportError: result.transportError,
+    reason: "PLATFORM_UNAVAILABLE",
+  };
+}
+
+/** 平台调用失败的诚实响应（含 dev 环境差异标注，不伪造）。 */
+function platformUnavailable(result: { status: number; transportError?: string }, path: string, platformBaseUrl: string): unknown {
+  return {
+    error: "PLATFORM_UNAVAILABLE",
+    platformStatus: result.status,
+    transportError: result.transportError,
+    path,
+    note: `dev 拓扑控制面（dev:up 网关桩，当前 ${platformBaseUrl}）仅实现 /healthz 与 /internal/kernel/*；/v1/* 业务会话面在 dev 桩上不可用——本响应如实标注环境差异，不伪造数据。`,
+  };
+}

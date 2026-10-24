@@ -1,0 +1,134 @@
+@import 'tailwindcss';
+
+/* 主题三态（02-信息架构与交互设计 §6.3）：data-theme 属性 + 语义 token 双套映射。
+   组件只引用语义 token，主题切换零组件改动；对比度两套均按 WCAG AA ≥ 4.5:1 选值。 */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  color-scheme: light;
+  /* 中性面 */
+  --app-bg: #f4f5f7;
+  --app-surface: #ffffff;
+  --app-surface-2: #f9fafb; /* 斑马纹：灰阶 50/100 */
+  --app-hover: #f3f4f6; /* 悬停：中性 token */
+  --app-border: #e5e7eb;
+  --app-text: #1a1c23;
+  --app-muted: #57606a;
+  /* accent（选中行低饱和底） */
+  --app-accent: #2563eb;
+  --app-accent-soft: #e8effd;
+  /* success：徽章浅底深字 + 同色系边框；按钮实心 */
+  --app-success: #15803d;
+  --app-success-bg: #e5f4ea;
+  --app-success-fg: #166534;
+  --app-success-border: #a7d7b9;
+  --app-success-btn: #15803d;
+  /* warning */
+  --app-warning: #b45309;
+  --app-warning-bg: #fdf2e2;
+  --app-warning-fg: #92400e;
+  --app-warning-border: #f0d9ae;
+  /* danger：按钮实心（白字对比 ≥ 4.5:1） */
+  --app-danger: #b91c1c;
+  --app-danger-bg: #fdecec;
+  --app-danger-fg: #991b1b;
+  --app-danger-border: #f5c2c2;
+  --app-danger-btn: #b91c1c;
+  /* info */
+  --app-info: #0e7490;
+  --app-info-bg: #e6f6fa;
+  --app-info-fg: #0e7490;
+  --app-info-border: #b3e3ef;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --app-bg: #0f1115;
+  --app-surface: #171a20;
+  --app-surface-2: #1e2229; /* 斑马纹：灰阶 800/900 */
+  --app-hover: #232833;
+  --app-border: #2a303a;
+  --app-text: #e8eaf0;
+  --app-muted: #9aa3b2;
+  --app-accent: #60a5fa;
+  --app-accent-soft: #17233c; /* 选中行：暗色版 accent 低饱和底 */
+  --app-success: #4ade80;
+  --app-success-bg: #12291c; /* 徽章深底亮字 */
+  --app-success-fg: #86efac;
+  --app-success-border: #2f5d3f;
+  --app-success-btn: #166534; /* 实底亮字（暗色版 token） */
+  --app-warning: #fbbf24;
+  --app-warning-bg: #2d2313;
+  --app-warning-fg: #fcd34d;
+  --app-warning-border: #6b5320;
+  --app-danger: #f87171;
+  --app-danger-bg: #2f1717;
+  --app-danger-fg: #fca5a5;
+  --app-danger-border: #6b2c2c;
+  --app-danger-btn: #7f1d1d;
+  --app-info: #38bdf8;
+  --app-info-bg: #12283a;
+  --app-info-fg: #7dd3fc;
+  --app-info-border: #1f4a66;
+}
+
+/* 语义 token → Tailwind utility 映射（bg-app-bg / text-app-muted / bg-success-bg ...） */
+@theme inline {
+  --color-app-bg: var(--app-bg);
+  --color-app-surface: var(--app-surface);
+  --color-app-surface-2: var(--app-surface-2);
+  --color-app-hover: var(--app-hover);
+  --color-app-border: var(--app-border);
+  --color-app-text: var(--app-text);
+  --color-app-muted: var(--app-muted);
+  --color-app-accent: var(--app-accent);
+  --color-app-accent-soft: var(--app-accent-soft);
+  --color-success: var(--app-success);
+  --color-success-bg: var(--app-success-bg);
+  --color-success-fg: var(--app-success-fg);
+  --color-success-border: var(--app-success-border);
+  --color-success-btn: var(--app-success-btn);
+  --color-warning: var(--app-warning);
+  --color-warning-bg: var(--app-warning-bg);
+  --color-warning-fg: var(--app-warning-fg);
+  --color-warning-border: var(--app-warning-border);
+  --color-danger: var(--app-danger);
+  --color-danger-bg: var(--app-danger-bg);
+  --color-danger-fg: var(--app-danger-fg);
+  --color-danger-border: var(--app-danger-border);
+  --color-danger-btn: var(--app-danger-btn);
+  --color-info: var(--app-info);
+  --color-info-bg: var(--app-info-bg);
+  --color-info-fg: var(--app-info-fg);
+  --color-info-border: var(--app-info-border);
+}
+
+/* 高密度基准（02 §5.1）：13px/20px，4px 间距倍数 */
+@layer base {
+  body {
+    background-color: var(--app-bg);
+    color: var(--app-text);
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 1px;
+  }
+}
+
+/* 打印样式固定亮色（02 §6.3） */
+@media print {
+  :root,
+  [data-theme='dark'] {
+    color-scheme: light;
+    --app-bg: #ffffff;
+    --app-surface: #ffffff;
+    --app-surface-2: #f9fafb;
+    --app-hover: #f3f4f6;
+    --app-border: #e5e7eb;
+    --app-text: #1a1c23;
+    --app-muted: #57606a;
+  }
+}

@@ -7,6 +7,12 @@
     "node": ">=22"
   },
   "scripts": {
-    "check:anti-corruption": "node tools/anti-corruption-check.mjs"
+    "check:anti-corruption": "node tools/anti-corruption-check.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "node src/ops-bff/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.4",
+    "typescript": "^5.6.0"
   }
 }

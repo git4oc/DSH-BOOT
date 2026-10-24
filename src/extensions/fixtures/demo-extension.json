@@ -1,0 +1,20 @@
+{
+  "id": "demo-extension",
+  "version": "0.1.0",
+  "title": "示例扩展（占位扩展，演示扩展注册中心 MVP-1）",
+  "nav": {
+    "group": "业务扩展",
+    "order": 1,
+    "routePrefix": "/ext/demo-extension"
+  },
+  "permissions": {
+    "roles": ["ops-admin"],
+    "sdkOperations": ["listWorkspaces", "listApprovals", "getUsage"]
+  },
+  "mount": {
+    "kind": "route"
+  },
+  "api": {
+    "baseUrl": "/api/ext/demo-extension/"
+  }
+}
