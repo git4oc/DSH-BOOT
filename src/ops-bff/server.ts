@@ -1,5 +1,5 @@
 /**
- * ops-bff HTTP 服务（MVP-1）：无状态 BFF，状态唯一事实源是平台控制面。
+ * ops-bff HTTP 服务（MVP-1 + MVP-2）：无状态 BFF，状态唯一事实源是平台控制面。
  *
  * API 面（MVP-1 五件）：
  *   GET  /health                          健康端点（BFF 存活 + 平台控制面可达性 + 版本）
@@ -8,6 +8,11 @@
  *   GET  /api/approvals                   审批收件箱（listApprovals 映射；fail-closed 不自动重试）
  *   POST /api/approvals/:id/decide        审批决策代理（decideApproval 映射；管理动作落 WORM 审计）
  *   GET  /api/extensions                  扩展注册中心 MVP-1（静态注册表，R1–R7 简化版 fail-closed）
+ *
+ * API 面（MVP-2 审计检索台，只读，01-产品分析.md §2.3 P1）：
+ *   GET  /api/audit                        审计事件检索（五元组审计键过滤；进程内 WORM 链，数据源如实标注）
+ *   GET  /api/audit/export                 取证包导出（JSON|CSV + 完整性元数据；Content-Disposition 触发下载）
+ *   GET  /api/audit/integrity              审计链完整性状态（哈希链重算 + WORM 内存态边界如实标注）
  *
  * 平台三种关系（03-技术架构.md §1.1，零 packages 改动）：
  *   SDK 操作消费 + JWT+RBAC 复用 + WORM 审计写入。
@@ -21,6 +26,7 @@ import {
   type AuthOutcome,
 } from "./auth.ts";
 import { auditManagementAction, auditReady, createAuditLog } from "./audit.ts";
+import { auditIntegrity, forensicsCsv, searchAuditEvents, type AuditEventView, type AuditSearchFilters } from "./audit-api.ts";
 import { loadExtensionRegistry } from "./extensions.ts";
 import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces } from "./platform.ts";
 import type { OpsBffConfig } from "./config.ts";
@@ -30,6 +36,8 @@ export interface OpsBffDeps {
   readonly config: OpsBffConfig;
   readonly version: string;
   readonly fixturesDir: string;
+  /** 审计链（缺省自建；契约测试注入预填充链验证检索/导出/完整性）。 */
+  readonly auditLog?: ReturnType<typeof createAuditLog>;
 }
 
 interface JsonBody {
@@ -79,7 +87,7 @@ function readJsonBody(req: http.IncomingMessage): Promise<JsonBody | undefined> 
 /** 启动 ops-bff HTTP 服务（监听 127.0.0.1）。 */
 export function createOpsBffServer(deps: OpsBffDeps): http.Server {
   const { config } = deps;
-  const auditLog = createAuditLog();
+  const auditLog = deps.auditLog ?? createAuditLog();
   return http.createServer((req, res) => {
     void handle(deps, auditLog, req, res).catch((error) => {
       sendJson(res, 500, { error: "INTERNAL", detail: String(error instanceof Error ? error.message : error) });
@@ -213,6 +221,79 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
       return;
     }
 
+    // GET /api/audit：审计检索台（MVP-2 合规场景 P1，只读）。
+    // 数据源与限制如实标注：进程内 WORM 审计链（平台 WormAuditLog 模块同格式同哈希链）；
+    // 平台控制面未暴露审计读 API（SDK 34 操作无审计检索操作）——不伪造平台侧数据。
+    if (pathname === "/api/audit" && req.method === "GET") {
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，检索被拒绝（fail-closed）" });
+        return;
+      }
+      const filters: AuditSearchFilters = {
+        agentId: url.searchParams.get("agentId") ?? undefined,
+        auditClass: url.searchParams.get("auditClass") ?? undefined,
+        rawName: url.searchParams.get("rawName") ?? undefined,
+        tenantId: url.searchParams.get("tenantId") ?? undefined,
+        atFrom: parseEpoch(url.searchParams.get("atFrom")),
+        atTo: parseEpoch(url.searchParams.get("atTo")),
+      };
+      const result = searchAuditEvents(auditLog, filters);
+      sendJson(res, 200, {
+        source: {
+          chain: "ops-bff-in-process-worm",
+          platformApi: {
+            available: false,
+            reason:
+              "平台控制面未暴露审计读 API（SDK 34 操作无审计检索操作，dev 桩无审计路由）；平台侧审计链读取需平台层改动（零平台层改动的 MVP-2 仅可检索本进程链）——不伪造平台侧数据。",
+          },
+        },
+        total: result.total,
+        events: result.events,
+        integrity: result.integrity,
+      });
+      return;
+    }
+
+    // GET /api/audit/export：取证包导出（JSON|CSV + 审计链完整性元数据；Content-Disposition 触发下载）。
+    if (pathname === "/api/audit/export" && req.method === "GET") {
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，导出被拒绝（fail-closed）" });
+        return;
+      }
+      const integrity = auditIntegrity(auditLog);
+      const pack = auditLog.exportForensicsPack();
+      const events: AuditEventView[] = pack.events.map((event, index) => ({ index, event, hash: pack.hashes[index] ?? "" }));
+      const stamp = new Date().toISOString().replaceAll(":", "-");
+      if (url.searchParams.get("format") === "csv") {
+        res.writeHead(200, {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="audit-export-${stamp}.csv"`,
+        });
+        res.end(forensicsCsv(events));
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": `attachment; filename="audit-export-${stamp}.json"`,
+      });
+      res.end(JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        integrity,
+        events,
+      }));
+      return;
+    }
+
+    // GET /api/audit/integrity：审计链完整性状态（哈希链重算 + WORM 内存态边界如实标注）。
+    if (pathname === "/api/audit/integrity" && req.method === "GET") {
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，状态查询被拒绝（fail-closed）" });
+        return;
+      }
+      sendJson(res, 200, auditIntegrity(auditLog));
+      return;
+    }
+
     sendJson(res, 404, { error: "NOT_FOUND", path: pathname });
   }
 }
@@ -226,6 +307,13 @@ function metric(result: { ok: boolean; status: number; body: unknown; transportE
     transportError: result.transportError,
     reason: "PLATFORM_UNAVAILABLE",
   };
+}
+
+/** epoch ms 查询参数解析（非法/缺失返回 undefined，不猜测）。 */
+function parseEpoch(raw: string | null): number | undefined {
+  if (raw === null || raw.length === 0) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 /** 平台调用失败的诚实响应（含 dev 环境差异标注，不伪造）。 */

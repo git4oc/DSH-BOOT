@@ -10,7 +10,7 @@
     "check:anti-corruption": "node tools/anti-corruption-check.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node src/ops-bff/main.ts",
-    "test": "node --test src/"
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
