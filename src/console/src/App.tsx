@@ -1,9 +1,12 @@
+import { useEffect } from 'react';
+import { readToken } from './api/client';
 import { AppShell } from './layout/AppShell';
 import { PLATFORM_NAV } from './nav';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { AuditPage } from './pages/AuditPage';
 import { ExtAppPage } from './pages/ExtAppPage';
 import { ExtensionsPage } from './pages/ExtensionsPage';
+import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { EmptyState, PageHeader } from './ui/PageHeader';
@@ -72,9 +75,28 @@ function Routes() {
 export function App() {
   return (
     <RouterProvider>
-      <AppShell>
-        <Routes />
-      </AppShell>
+      <Shell />
     </RouterProvider>
   );
+}
+
+/** 路由守卫：未登录（无 ops.token）访问受保护路由 → 重定向 /login；已登录访问 /login → 回总览 */
+function Shell() {
+  const { path } = useRouter();
+  const authed = readToken() !== null;
+  if (path === '/login') return authed ? <Redirect to="/overview" /> : <LoginPage />;
+  if (!authed) return <Redirect to="/login" />;
+  return (
+    <AppShell>
+      <Routes />
+    </AppShell>
+  );
+}
+
+function Redirect({ to }: { to: string }) {
+  const { navigate } = useRouter();
+  useEffect(() => {
+    navigate(to);
+  }, [navigate, to]);
+  return null;
 }

@@ -15,15 +15,37 @@ export class ApiError extends Error {
 
 const TOKEN_KEY = 'ops.token';
 
-/** Bearer 令牌（ops-bff /api/* 鉴权 gate：verifyUserToken）。登录 UI 在后续里程碑；令牌缺失时不附带。 */
-export function authHeaders(): Record<string, string> {
+/** 读取本地令牌（ops-bff /api/* 鉴权 gate：verifyUserToken）。 */
+export function readToken(): string | null {
   try {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (token) return { Authorization: `Bearer ${token}` };
+    return localStorage.getItem(TOKEN_KEY);
   } catch {
-    /* localStorage 不可用：匿名请求（BFF 返回 401 由调用方如实呈现） */
+    return null;
   }
-  return {};
+}
+
+/** 写入本地令牌（登录成功后调用）。 */
+export function setToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* localStorage 不可用：会话内仍可用，刷新后需重新登录 */
+  }
+}
+
+/** 清除本地令牌（登出时调用）。 */
+export function clearToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** Bearer 令牌头；令牌缺失时不附带（BFF 返回 401 由调用方如实呈现）。 */
+export function authHeaders(): Record<string, string> {
+  const token = readToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function fetchJson<T>(path: string, init?: RequestInit, timeoutMs = 4000): Promise<T> {
@@ -36,7 +58,17 @@ export async function fetchJson<T>(path: string, init?: RequestInit, timeoutMs =
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new ApiError(res.status, `HTTP_${res.status}`, `ops-bff 响应异常：HTTP ${res.status}`);
+      // BFF 错误体如实透出：{ error, detail }（如 401 CREDENTIALS_INVALID / 503 JWT_CHANNEL_UNCONFIGURED）
+      let code = `HTTP_${res.status}`;
+      let message = `ops-bff 响应异常：HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { error?: unknown; detail?: unknown };
+        if (typeof body.error === 'string' && body.error) code = body.error;
+        if (typeof body.detail === 'string' && body.detail) message = `${body.detail}（HTTP ${res.status}）`;
+      } catch {
+        /* 非 JSON 错误体：保留默认消息 */
+      }
+      throw new ApiError(res.status, code, message);
     }
     return (await res.json()) as T;
   } catch (e) {
