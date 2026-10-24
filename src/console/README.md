@@ -1,0 +1,49 @@
+# ops-console SPA（src/console）
+
+dsh-boot 运维管理台 MVP-1 前端骨架。**平台自身的管理面**——零业务语义（防腐约定见仓库 [AGENTS.md](../../AGENTS.md)，本次改动防腐自查：未引入业务语义/业务依赖，`node tools/anti-corruption-check.mjs` exit 0）。
+
+## 技术栈
+
+Vite 7 + React 19 + TypeScript strict + Tailwind CSS 4（utility-first，断点沿用默认 sm 640 / md 768 / lg 1024 / xl 1280）。
+
+## 运行
+
+```bash
+cd src/console
+pnpm install        # 注意：本目录 .npmrc 设 lockfile=false
+pnpm dev            # http://localhost:7312（/api 代理到 dsh-boot 控制面 127.0.0.1:7301）
+pnpm build          # tsc --noEmit && vite build，产物输出到仓库根 dist/
+pnpm typecheck      # 仅 tsc --noEmit
+```
+
+## 结构
+
+```
+src/console/
+├── index.html                 # 主题三态引导脚本（localStorage ui.theme 优先，默认跟随系统）
+├── vite.config.ts             # 端口 7312（strictPort）；/api 代理 → 控制面 7301
+└── src/
+    ├── nav.tsx                # 一级导航 9+1（平台九项 + 业务扩展分组位）；单色描边图标
+    ├── router.tsx             # 轻量路由（/ext/:id/* 通配匹配）
+    ├── theme.tsx              # 亮/暗/跟随系统 三态（data-theme 属性 + 媒体查询监听）
+    ├── styles/global.css      # 语义 token 亮暗双套映射（@theme inline）+ 打印固定亮色
+    ├── api/                   # ops-bff 客户端：GET /api/approvals、POST /api/approvals/{id}/decision
+    ├── hooks/useApi.ts        # live/mock 数据态（未连接 ops-bff 时回退占位数据并如实标注）
+    ├── layout/                # AppShell（顶栏 48px + 三级折叠导航 + off-canvas）、主题切换器
+    ├── ui/                    # Badge（点+文字色盲友好）、Drawer（Esc/焦点回归）、PageHeader
+    └── pages/                 # 总览 Dashboard、审批收件箱（实页）；其余 7 页只读占位
+```
+
+## 关键实现说明（如实标注）
+
+- **导航三级折叠（02 §6.1）**：xl 完整 240px / lg 图标栏 64px（悬停飞出） / md 以下 off-canvas（汉堡 + 遮罩）；
+- **主题三态（02 §6.3）**：根节点 `data-theme` 属性 + 语义 token 亮暗双套 CSS variables；跟随系统时监听 `prefers-color-scheme` 实时切换；localStorage（`ui.theme`）持久化，默认跟随系统；打印固定亮色；
+- **审批对接（t19 ops-bff）**：前端调用 `GET /api/approvals`（防御式归一，兼容数组/{items}/{approvals}/{data} 形态）、`POST /api/approvals/{id}/decision`（通过需键入"确认"、驳回必填理由——决策入 WORM 审计）。**实测环境 ops-bff 未运行（t19 并行实现中）**：页面自动回退为占位数据并以「占位数据（未连接 ops-bff）」徽标如实标注，决策按钮禁用（fail-closed，不伪造提交）；ops-bff 可用后无需改动即显示实时数据；
+- **红线映射**：无批量通过、无重试审批按钮、不显示明文参数（脱敏键▮▮▮ + argsDigest 校验徽标）；
+- **端口**：7312（7301 控制面、7302 已被占用，`strictPort: true` 冲突即报错不漂移）。
+
+## 已知权衡
+
+- `.npmrc` 设 `lockfile=false`：生成的 pnpm-lock.yaml 含 base64 完整性哈希，落在防腐扫描目录 `src/` 内会随机命中词表中的短业务标识词（大小写不敏感子串匹配），触发 CI 误报，故本目录不生成 lockfile，依赖版本由 package.json 范围固定；
+- 总览趋势图为轻量 SVG（折线 + 四维堆叠柱），无图表库依赖；
+- 全局命令面板（Ctrl+K）、键盘流（g+o/g+s/g+a）等在 MVP-1 未实现，为后续里程碑工作。

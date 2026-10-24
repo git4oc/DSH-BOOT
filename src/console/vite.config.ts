@@ -8,7 +8,9 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    port: 7302,
+    // 7301=dsh-boot 控制面、7302=已被占用——ops-console 专用端口 7312，冲突即报错不漂移
+    port: 7312,
+    strictPort: true,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:7301',
