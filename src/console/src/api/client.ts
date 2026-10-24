@@ -13,13 +13,26 @@ export class ApiError extends Error {
   }
 }
 
+const TOKEN_KEY = 'ops.token';
+
+/** Bearer 令牌（ops-bff /api/* 鉴权 gate：verifyUserToken）。登录 UI 在后续里程碑；令牌缺失时不附带。 */
+export function authHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token) return { Authorization: `Bearer ${token}` };
+  } catch {
+    /* localStorage 不可用：匿名请求（BFF 返回 401 由调用方如实呈现） */
+  }
+  return {};
+}
+
 export async function fetchJson<T>(path: string, init?: RequestInit, timeoutMs = 4000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { Accept: 'application/json', ...(init?.headers ?? {}) },
+      headers: { Accept: 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
       signal: controller.signal,
     });
     if (!res.ok) {

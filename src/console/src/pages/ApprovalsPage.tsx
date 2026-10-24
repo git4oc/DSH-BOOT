@@ -146,7 +146,8 @@ function ApprovalDetail({
     setSubmitting(true);
     setError(null);
     try {
-      await decideApproval(approval.id, decision, decision === 'reject' ? reason.trim() : undefined);
+      // ops-bff 契约：POST /api/approvals/:id/decide（body.sessionId 必填）
+      await decideApproval(approval.id, approval.sessionId, decision, decision === 'reject' ? reason.trim() : undefined);
       onDecided();
     } catch {
       setError('BFF_UNREACHABLE：决策提交失败——确认 ops-bff 可用后重试（决策入 WORM 审计，不静默重试）');

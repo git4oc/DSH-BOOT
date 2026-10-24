@@ -38,7 +38,8 @@ src/console/
 
 - **导航三级折叠（02 §6.1）**：xl 完整 240px / lg 图标栏 64px（悬停飞出） / md 以下 off-canvas（汉堡 + 遮罩）；
 - **主题三态（02 §6.3）**：根节点 `data-theme` 属性 + 语义 token 亮暗双套 CSS variables；跟随系统时监听 `prefers-color-scheme` 实时切换；localStorage（`ui.theme`）持久化，默认跟随系统；打印固定亮色；
-- **审批对接（t19 ops-bff）**：前端调用 `GET /api/approvals`（防御式归一，兼容数组/{items}/{approvals}/{data} 形态）、`POST /api/approvals/{id}/decision`（通过需键入"确认"、驳回必填理由——决策入 WORM 审计）。**实测环境 ops-bff 未运行（t19 并行实现中）**：页面自动回退为占位数据并以「占位数据（未连接 ops-bff）」徽标如实标注，决策按钮禁用（fail-closed，不伪造提交）；ops-bff 可用后无需改动即显示实时数据；
+- **审批对接（t19/t21 ops-bff）**：前端调用 `GET /api/approvals`（防御式归一，兼容数组/{items}/{approvals}/{data} 形态）、`POST /api/approvals/{id}/decide`（body 含 sessionId——已按 ops-bff MVP-1 实际契约对齐；通过需键入"确认"、驳回必填理由——决策入 WORM 审计）。**ops-bff 未运行或 401 时**：页面自动回退为占位数据并以「占位数据（未连接 ops-bff）」徽标如实标注（错误详情透出在徽标 tooltip），决策按钮禁用（fail-closed，不伪造提交）；ops-bff 可用后无需改动即显示实时数据；
+- **审计检索台（MVP-2）**：五元组过滤（操作者/动作类型/资源/时间范围/结果）+ 审计事件表格（客户端分页，行展开看完整 prevHash/hash 与脱敏详情）+ 取证包导出（`GET /api/audit/export`，Content-Disposition 下载流，非 2xx 如实呈现失败）+ 审计链完整性状态条（本页 prevHash 逐条复算 + 持久性边界横幅：WORM 内存态、进程重启失忆、取证包及时归档）。接口契约 `GET /api/audit`、`GET /api/audit/export` 已按 t22 任务描述下发查询参数，ops-bff 审计 API 就绪后零改动接真；Bearer 令牌从 localStorage `ops.token` 附加（登录 UI 为后续里程碑）；
 - **红线映射**：无批量通过、无重试审批按钮、不显示明文参数（脱敏键▮▮▮ + argsDigest 校验徽标）；
 - **端口**：7312（7301 控制面、7302 已被占用，`strictPort: true` 冲突即报错不漂移）。
 

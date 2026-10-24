@@ -1,3 +1,4 @@
+import type { AuditData, AuditEvent } from './audit';
 import type { Approval } from './approvals';
 import type { OverviewData } from './overview';
 
@@ -133,3 +134,34 @@ export const MOCK_OVERVIEW: OverviewData = {
     { id: 'ev-5', time: '15:12', type: 'audit', summary: '取证包导出 evb-9f2（范围：今日 00:00 起）' },
   ],
 };
+
+/** 审计事件原始数据（时间升序：最旧在前，便于构造连续哈希链；占位数据非实时） */
+const RAW_AUDIT: Omit<AuditEvent, 'id' | 'hash' | 'prevHash'>[] = [
+  { at: '2026-10-24T09:02:00Z', operator: 'ops-admin', actionClass: 'policy-change', resource: 'extensions/registry', summary: '扩展注册中心清单重载（2 条通过校验，1 条被拒）', outcome: 'success', detail: { registryVersion: 3, token: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T10:21:00Z', operator: 'ops-admin', actionClass: 'approval', resource: 'approvals/apm-20261024-006', summary: '审批驳回：目标环境与工单不符', outcome: 'denied', detail: { reason: '目标环境与工单不符', token: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T11:03:00Z', operator: 'agent:runner-2', actionClass: 'tool-verdict', resource: 'tools/connector.fetch', summary: '工具裁决：连接器调用被白名单拒绝', outcome: 'denied', detail: { tool: 'connector.fetch', apiKey: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T11:18:00Z', operator: 'ops-admin', actionClass: 'approval', resource: 'approvals/apm-20261024-005', summary: '审批通过：连接器状态查询', outcome: 'success', detail: { decidedBy: 'ops-admin', apiKey: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T12:40:00Z', operator: 'ops-admin', actionClass: 'credential-exception', resource: 'credentials/exception', summary: '凭证例外使用已记录（对象存储只读凭证）', outcome: 'success', detail: { scope: 'object-storage:read', secret: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T13:05:00Z', operator: 'agent:runner-1', actionClass: 'allowlist-register-denied', resource: 'allowlist/tools', summary: '工具白名单注册被拒：清单哈希与声明不符', outcome: 'denied', detail: { declaredHash: 'sha256:…7fa1', token: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T13:52:00Z', operator: 'ops-admin', actionClass: 'domain-gate', resource: 'domains/drift-0c3', summary: '域门禁校验：未授权漂移域进入摘除流程', outcome: 'success', detail: { domain: 'drift-0c3', fencingEpoch: 7 } },
+  { at: '2026-10-24T14:30:00Z', operator: 'ops-viewer', actionClass: 'policy-change', resource: 'policies/quota', summary: '配额策略读取（只读角色，无变更）', outcome: 'success', detail: { role: 'ops-viewer' } },
+  { at: '2026-10-24T15:12:00Z', operator: 'ops-admin', actionClass: 'policy-change', resource: 'evidence-packages/evb-9f2', summary: '取证包导出留痕（范围：今日 00:00 起）', outcome: 'success', detail: { range: '2026-10-24T00:00Z~', exportKey: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T15:47:00Z', operator: 'ops-admin', actionClass: 'domain-gate', resource: 'domains/drift-0c3', summary: '未授权漂移域摘除完成并留痕', outcome: 'success', detail: { domain: 'drift-0c3', fencingEpoch: 8 } },
+  { at: '2026-10-24T16:05:00Z', operator: 'agent:runner-3', actionClass: 'tool-verdict', resource: 'tools/sandbox.exec', summary: '工具裁决：沙箱执行被策略拒绝', outcome: 'denied', detail: { tool: 'sandbox.exec', token: '▮▮▮▮▮▮▮▮' } },
+  { at: '2026-10-24T16:41:00Z', operator: 'ops-admin', actionClass: 'approval', resource: 'approvals/apm-20261024-001', summary: '危险操作审批进入待审队列（T_a 倒计时）', outcome: 'success', detail: { dangerous: true, token: '▮▮▮▮▮▮▮▮' } },
+];
+
+/**
+ * MVP-2 审计占位数据：哈希链按时间序连续构造（prevHash = 上一条 hash），
+ * 展示序为最新在前；页内 prevHash 复算可真实通过——复算逻辑与 live 数据一致。
+ */
+export const MOCK_AUDIT: AuditData = (() => {
+  let prev = '';
+  const events = RAW_AUDIT.map((e, i) => {
+    const hash = `sha256:${String(i + 1).padStart(4, '0')}…${((i + 1) * 7919 % 65536).toString(16).padStart(4, '0')}`;
+    const ev: AuditEvent = { ...e, id: `audit-${String(i + 1).padStart(4, '0')}`, prevHash: prev, hash };
+    prev = hash;
+    return ev;
+  });
+  return { events: [...events].reverse(), chain: { total: events.length, headHash: prev } };
+})();

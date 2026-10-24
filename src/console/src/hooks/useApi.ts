@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export type ApiState<T> =
   | { kind: 'loading' }
   | { kind: 'live'; data: T }
-  | { kind: 'mock'; data: T }; // ops-bff 不可达时的占位数据（UI 如实标注，非实时）
+  | { kind: 'mock'; data: T; detail?: string }; // ops-bff 不可达时的占位数据（UI 如实标注，非实时）
 
 /**
  * 数据获取 hook：成功 → live；失败 → 回退占位数据并标注 mock（不伪造实时数据）。
@@ -25,9 +25,9 @@ export function useApi<T>(fetcher: () => Promise<T>, mock: T): { state: ApiState
       .then((data) => {
         if (alive) setState({ kind: 'live', data });
       })
-      .catch(() => {
-        // 失败回退：占位数据并以「占位数据」徽标如实标注，绝不冒充实时报
-        if (alive) setState({ kind: 'mock', data: mockRef.current });
+      .catch((e: unknown) => {
+        // 失败回退：占位数据并以「占位数据」徽标如实标注，绝不冒充实时报；错误详情供 UI 呈现
+        if (alive) setState({ kind: 'mock', data: mockRef.current, detail: e instanceof Error ? e.message : undefined });
       });
     return () => {
       alive = false;

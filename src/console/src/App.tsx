@@ -1,6 +1,7 @@
 import { AppShell } from './layout/AppShell';
 import { PLATFORM_NAV } from './nav';
 import { ApprovalsPage } from './pages/ApprovalsPage';
+import { AuditPage } from './pages/AuditPage';
 import { ExtAppPage } from './pages/ExtAppPage';
 import { ExtensionsPage } from './pages/ExtensionsPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -13,11 +14,6 @@ const PLACEHOLDER_COPY: Record<string, { name: string; desc: string; capabilitie
     name: '会话',
     desc: '会话/轮次检索与轨迹查看',
     capabilities: ['会话列表（服务端分页 + 必选时间范围）', '轮次轨迹抽屉（消息时间线/工具调用树）', '数据源标注：域外会话索引服务'],
-  },
-  '/audit': {
-    name: '审计',
-    desc: 'WORM 轨迹检索 + 取证包导出',
-    capabilities: ['审计键五元组检索', '哈希链时间线（prevHash 可复算）', '取证包导出与独立验证入口'],
   },
   '/quota': {
     name: '配额',
@@ -51,6 +47,7 @@ function Routes() {
 
   if (path === '/' || path === '/overview') return <OverviewPage />;
   if (path === '/approvals') return <ApprovalsPage />;
+  if (path === '/audit') return <AuditPage />;
   if (path === '/extensions' || path === '/ext') return <ExtensionsPage />;
   for (const [route, copy] of Object.entries(PLACEHOLDER_COPY)) {
     if (path === route) {

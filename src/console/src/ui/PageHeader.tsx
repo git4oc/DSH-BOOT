@@ -1,8 +1,16 @@
 import type { ReactNode } from 'react';
 import { Badge } from './Badge';
 
-/** 数据来源徽章：live=ops-bff 实时 / mock=占位数据（如实标注，不伪造） */
-export function DataSourceBadge({ kind, onRetry }: { kind: 'live' | 'mock' | 'loading' | 'error'; onRetry?: () => void }) {
+/** 数据来源徽章：live=ops-bff 实时 / mock=占位数据（如实标注，不伪造）；detail 透出失败原因 */
+export function DataSourceBadge({
+  kind,
+  onRetry,
+  detail,
+}: {
+  kind: 'live' | 'mock' | 'loading' | 'error';
+  onRetry?: () => void;
+  detail?: string;
+}) {
   if (kind === 'live') {
     return (
       <Badge tone="success" dot title="数据来自 ops-bff 实时接口">
@@ -14,7 +22,11 @@ export function DataSourceBadge({ kind, onRetry }: { kind: 'live' | 'mock' | 'lo
     return <Badge tone="info" dot title="正在请求 ops-bff">加载中</Badge>;
   }
   return (
-    <Badge tone="warning" dot title="ops-bff 未连接——当前为占位数据，非实时">
+    <Badge
+      tone="warning"
+      dot
+      title={`ops-bff 未连接——当前为占位数据，非实时${detail ? `（${detail}）` : ''}`}
+    >
       占位数据（未连接 ops-bff）
       {onRetry && (
         <button type="button" onClick={onRetry} className="ml-1 underline decoration-dotted">

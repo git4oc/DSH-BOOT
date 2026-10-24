@@ -79,8 +79,10 @@ export async function listApprovals(): Promise<Approval[]> {
 /** POST /api/approvals/{id}/decision —— �条独立决策（平台禁跨 callId 授权复用，无批量操作） */
 export async function decideApproval(
   id: string,
+  sessionId: string,
   decision: 'approve' | 'reject',
   reason?: string,
 ): Promise<void> {
-  await postJson(`/approvals/${encodeURIComponent(id)}/decision`, { decision, reason });
+  // ops-bff 契约：POST /api/approvals/:id/decide（body.sessionId 必填，decideApproval 路径需 (sessionId, approvalId)）
+  await postJson(`/approvals/${encodeURIComponent(id)}/decide`, { decision, reason, sessionId });
 }
