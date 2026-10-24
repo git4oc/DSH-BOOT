@@ -9,7 +9,8 @@
   "scripts": {
     "check:anti-corruption": "node tools/anti-corruption-check.mjs",
     "typecheck": "tsc --noEmit",
-    "start": "node src/ops-bff/main.ts"
+    "start": "node src/ops-bff/main.ts",
+    "test": "node --test src/"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

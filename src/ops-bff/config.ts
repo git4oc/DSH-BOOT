@@ -11,6 +11,8 @@ export interface OpsBffConfig {
   readonly port: number;
   /** 用户令牌签名 secret（未注入 ⇒ 用户令牌通道不可用，登录路由 503 fail-closed）。 */
   readonly authSecret: string | undefined;
+  /** 登录口令（未注入 ⇒ 登录一律拒绝，fail-closed；timing-safe 校验）。 */
+  readonly authPassword: string | undefined;
   /** 机读静态令牌（未注入 ⇒ 仅用户令牌通道）。 */
   readonly machineToken: string | undefined;
   /** 用户令牌 TTL（秒）。 */
@@ -26,6 +28,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OpsBffConfig {
     platformBaseUrl: env.DSH_BOOT_URL ?? "http://127.0.0.1:7301",
     port,
     authSecret: env.OPS_AUTH_SECRET,
+    authPassword: env.OPS_AUTH_PASSWORD,
     machineToken: env.OPS_AUTH_TOKEN,
     userTokenTtlSeconds: 3600,
     env: env.NODE_ENV === "production" ? "production" : "development",

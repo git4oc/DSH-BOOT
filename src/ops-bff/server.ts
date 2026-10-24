@@ -120,7 +120,7 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
       const username = typeof body.username === "string" ? body.username : undefined;
       const password = typeof body.password === "string" ? body.password : undefined;
       const role = typeof body.role === "string" ? body.role : "ops-admin";
-      if (username === undefined || !verifyPassword(password, process.env.OPS_AUTH_PASSWORD)) {
+      if (username === undefined || !verifyPassword(password, config.authPassword)) {
         sendJson(res, 401, { error: "CREDENTIALS_INVALID" });
         return;
       }
