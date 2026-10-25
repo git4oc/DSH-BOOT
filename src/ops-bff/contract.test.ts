@@ -41,8 +41,8 @@ function baseConfig(overrides: Partial<OpsBffConfig> = {}): OpsBffConfig {
   };
 }
 
-async function startServer(config: OpsBffConfig, auditLog?: OpsBffDeps["auditLog"]) {
-  const server = createOpsBffServer({ config, version: "test", fixturesDir, auditLog });
+async function startServer(config: OpsBffConfig, auditLog?: OpsBffDeps["auditLog"], cliExecutor?: OpsBffDeps["cliExecutor"]) {
+  const server = createOpsBffServer({ config, version: "test", fixturesDir, auditLog, cliExecutor });
   await new Promise<void>((resolve) => server.listen(config.port, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
@@ -568,5 +568,184 @@ test("GET /api/ext/<id>/* 已注册 → 反代上游响应 + 归因三元组头�
   } finally {
     await s.close();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+// ── 内核插件管理（dsh CLI 封装，executor 注入不真跑 CLI）────────────────────
+
+import type { CliResult } from "./kernel-plugins.ts";
+
+function okCli(stdout = ""): CliResult {
+  return { ok: true, exitCode: 0, stdout, stderr: "" };
+}
+
+function failCli(exitCode = 1, stderr = "command failed"): CliResult {
+  return { ok: false, exitCode, stdout: "", stderr };
+}
+
+async function pluginAction(port: number, token: string, action: "add" | "remove", body: unknown) {
+  return fetch(`http://127.0.0.1:${port}/api/kernel-plugins/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+}
+
+test("GET /api/kernel-plugins 无 token → 401（gate fail-closed）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/kernel-plugins`);
+    assert.equal(r.status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("GET /api/kernel-plugins 注入 executor → 200 source=cli-wrapper + pluginSet 解析（不真跑 CLI）", async () => {
+  const stdout = JSON.stringify([{ dependencies: { "@deepseek-ai/dsh-web": { version: "1.0.0" } } }]);
+  const s = await startServer(baseConfig(), undefined, async () => okCli(stdout));
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/kernel-plugins?profile=web`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await r.json()) as {
+      source?: string;
+      profile?: string;
+      plugins: { name: string; version: string }[];
+    };
+    assert.equal(r.status, 200);
+    assert.equal(data.source, "cli-wrapper", "source 必须如实标注 cli-wrapper");
+    assert.equal(data.profile, "web");
+    assert.equal(data.plugins.length, 1);
+    assert.equal(data.plugins[0]?.name, "@deepseek-ai/dsh-web");
+    assert.equal(data.plugins[0]?.version, "1.0.0");
+  } finally {
+    await s.close();
+  }
+});
+
+test("GET /api/kernel-plugins CLI 不可用 → 503 CLI_WRAPPER_UNAVAILABLE（fail-closed）", async () => {
+  const s = await startServer(baseConfig(), undefined, async () => ({ ok: false, unavailable: true, exitCode: -1, stdout: "", stderr: "ENOENT" }));
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/kernel-plugins`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await r.json()) as { error?: string };
+    assert.equal(r.status, 503);
+    assert.equal(data.error, "CLI_WRAPPER_UNAVAILABLE");
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/add 包名注入攻击 → 400（shell 元字符与选项注入一律拒绝）", async () => {
+  const calls: string[][] = [];
+  const s = await startServer(baseConfig(), undefined, async (args) => {
+    calls.push([...args]);
+    return okCli();
+  });
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const injection = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "pkg; rm -rf /" });
+    assert.equal(injection.status, 400, "shell 元字符注入必须拒绝");
+    const option = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "pkg --evil" });
+    assert.equal(option.status, 400, "选项注入必须拒绝");
+    assert.equal(calls.length, 0, "被拒绝的请求绝不触达 CLI");
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/add 白名单外与 profile 注入 → 400", async () => {
+  const s = await startServer(baseConfig(), undefined, async () => okCli());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const badPkg = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "Pkg Name!" });
+    assert.equal(badPkg.status, 400);
+    const badProfile = await pluginAction(s.port, body.token ?? "", "add", { profile: "web; reboot", pkg: "some-pkg" });
+    assert.equal(badProfile.status, 400);
+    const missing = await pluginAction(s.port, body.token ?? "", "add", { profile: "web" });
+    assert.equal(missing.status, 400, "pkg 必填");
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/add 成功 → 200 + WORM 审计写入（policy-change）", async () => {
+  const calls: string[][] = [];
+  const s = await startServer(baseConfig(), undefined, async (args) => {
+    calls.push([...args]);
+    return okCli();
+  });
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "@deepseek-ai/dsh-web" });
+    assert.equal(r.status, 200);
+    const data = (await r.json()) as { audit?: { hash?: string } };
+    assert.match(data.audit?.hash ?? "", /^[0-9a-f]{64}$/, "管理动作必须返回 WORM 审计哈希");
+    assert.equal(calls.length, 1, "CLI 恰好调用一次");
+    assert.deepEqual(calls[0], ["plugin", "--profile", "web", "add", "@deepseek-ai/dsh-web"], "参数数组直传（无 shell 拼接）");
+    const audit = await fetch(`http://127.0.0.1:${s.port}/api/audit?auditClass=policy-change`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const auditData = (await audit.json()) as { events: { event: { rawName: string; auditClass: string } }[] };
+    assert.ok(
+      auditData.events.some((e) => e.event.rawName === "kernel-plugin/@deepseek-ai/dsh-web" && e.event.auditClass === "policy-change"),
+      "add 动作必须落 WORM 审计（policy-change，rawName=kernel-plugin/<pkg>）",
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/add pnpm 失败 → 502 透出退出码与 stderr（不伪造成功）", async () => {
+  const s = await startServer(baseConfig(), undefined, async () => failCli(1, "pnpm: dependency resolution failed"));
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "some-pkg" });
+    const data = (await r.json()) as { error?: string; exitCode?: number; stderr?: string };
+    assert.equal(r.status, 502);
+    assert.equal(data.error, "CLI_COMMAND_FAILED");
+    assert.equal(data.exitCode, 1);
+    assert.match(data.stderr ?? "", /dependency resolution failed/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/remove 成功 → 200 + WORM 审计写入", async () => {
+  const calls: string[][] = [];
+  const s = await startServer(baseConfig(), undefined, async (args) => {
+    calls.push([...args]);
+    return okCli();
+  });
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await pluginAction(s.port, body.token ?? "", "remove", { profile: "web", pkg: "@deepseek-ai/dsh-web" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(calls[0], ["plugin", "--profile", "web", "remove", "@deepseek-ai/dsh-web"], "参数数组直传（无 shell 拼接）");
+    const audit = await fetch(`http://127.0.0.1:${s.port}/api/audit?auditClass=policy-change`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const auditData = (await audit.json()) as { events: { event: { rawName: string } }[] };
+    assert.ok(
+      auditData.events.some((e) => e.event.rawName === "kernel-plugin/@deepseek-ai/dsh-web"),
+      "remove 动作必须落 WORM 审计",
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/kernel-plugins/add viewer 角色 → 403（仅 ops-admin）", async () => {
+  const s = await startServer(baseConfig(), undefined, async () => okCli());
+  try {
+    const { body } = await login(s.port, "test-pass", "viewer1", "ops-viewer");
+    const r = await pluginAction(s.port, body.token ?? "", "add", { profile: "web", pkg: "some-pkg" });
+    assert.equal(r.status, 403);
+  } finally {
+    await s.close();
   }
 });

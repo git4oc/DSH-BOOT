@@ -18,6 +18,11 @@
  *   POST /api/extensions                  注册 API（全量 R1-R7 fail-closed；ops-admin；WORM policy-change 审计）
  *   GET  /api/ext/<id>/*                  扩展资产反向代理（未注册/已拒绝 → 404 fail-closed 不反代）
  *
+ * API 面（内核插件管理，dsh CLI 封装，平台管理域）：
+ *   GET  /api/kernel-plugins              列出 profile pluginSet（source 如实标注 cli-wrapper）
+ *   POST /api/kernel-plugins/add          封装 dsh plugin add（白名单 + 无 shell + WORM 审计；仅 ops-admin）
+ *   POST /api/kernel-plugins/remove       封装 dsh plugin remove（同上）
+ *
  * 平台三种关系（03-技术架构.md §1.1，零 packages 改动）：
  *   SDK 操作消费 + JWT+RBAC 复用 + WORM 审计写入。
  */
@@ -39,6 +44,15 @@ import {
   type RegisteredExtension,
 } from "./extensions.ts";
 import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces } from "./platform.ts";
+import {
+  addKernelPlugin,
+  defaultCliExecutor,
+  isAllowedName,
+  listKernelPlugins,
+  nameRejection,
+  removeKernelPlugin,
+  type CliExecutor,
+} from "./kernel-plugins.ts";
 import type { OpsBffConfig } from "./config.ts";
 
 /** BFF 服务依赖（组合根注入）。 */
@@ -48,6 +62,8 @@ export interface OpsBffDeps {
   readonly fixturesDir: string;
   /** 审计链（缺省自建；契约测试注入预填充链验证检索/导出/完整性）。 */
   readonly auditLog?: ReturnType<typeof createAuditLog>;
+  /** dsh CLI executor（缺省 execFile 无 shell；契约测试注入假 executor 不真跑 CLI）。 */
+  readonly cliExecutor?: CliExecutor;
 }
 
 interface JsonBody {
@@ -98,10 +114,11 @@ function readJsonBody(req: http.IncomingMessage): Promise<JsonBody | undefined> 
 export function createOpsBffServer(deps: OpsBffDeps): http.Server {
   const { config } = deps;
   const auditLog = deps.auditLog ?? createAuditLog();
+  const cliExecutor = deps.cliExecutor ?? defaultCliExecutor();
   const fixtures = loadExtensionRegistry(deps.fixturesDir);
   const registry = new ExtensionRegistryStore();
   return http.createServer((req, res) => {
-    void handle(deps, auditLog, fixtures, registry, req, res).catch((error) => {
+    void handle(deps, auditLog, cliExecutor, fixtures, registry, req, res).catch((error) => {
       sendJson(res, 500, { error: "INTERNAL", detail: String(error instanceof Error ? error.message : error) });
     });
   });
@@ -109,6 +126,7 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
   async function handle(
     deps: OpsBffDeps,
     auditLog: ReturnType<typeof createAuditLog>,
+    cliExecutor: CliExecutor,
     fixtures: ReturnType<typeof loadExtensionRegistry>,
     registry: ExtensionRegistryStore,
     req: http.IncomingMessage,
@@ -388,6 +406,91 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
         return;
       }
       sendJson(res, 200, auditIntegrity(auditLog));
+      return;
+    }
+
+    // GET /api/kernel-plugins：列出 profile pluginSet（dsh CLI 封装，source 如实标注 cli-wrapper）。
+    if (pathname === "/api/kernel-plugins" && req.method === "GET") {
+      const profile = url.searchParams.get("profile") ?? "web";
+      const profileRejection = nameRejection(profile, "profile 名");
+      if (profileRejection !== undefined) {
+        sendJson(res, 400, { error: "NAME_INVALID", detail: profileRejection });
+        return;
+      }
+      const listed = await listKernelPlugins(profile, cliExecutor);
+      if (!listed.result.ok) {
+        if (listed.result.unavailable === true) {
+          sendJson(res, 503, { error: "CLI_WRAPPER_UNAVAILABLE", detail: "dsh CLI 不可用——fail-closed 如实呈现" });
+          return;
+        }
+        sendJson(res, 502, {
+          error: "CLI_COMMAND_FAILED",
+          exitCode: listed.result.exitCode,
+          stderr: listed.result.stderr,
+          detail: "dsh CLI 调用失败——透出退出码与 stderr，不伪造成功",
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        source: "cli-wrapper",
+        profile,
+        plugins: listed.plugins,
+        note: "内核插件管理为 dsh 官方 CLI 封装（平台管理域）；平台出正式 API 后可切换。",
+      });
+      return;
+    }
+
+    // POST /api/kernel-plugins/add|remove：封装 dsh 官方 CLI（仅 ops-admin；白名单 + 无 shell + WORM 审计）。
+    const pluginActionMatch = pathname.match(/^\/api\/kernel-plugins\/(add|remove)$/);
+    if (pluginActionMatch !== null && req.method === "POST") {
+      const action = pluginActionMatch[1] ?? "";
+      if (auth.claims?.role !== "ops-admin") {
+        sendJson(res, 403, { error: "OPS_ROLE_FORBIDDEN", detail: "内核插件管理动作仅 ops-admin 可执行" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body === undefined) {
+        sendJson(res, 400, { error: "BODY_INVALID" });
+        return;
+      }
+      const profile = typeof body.profile === "string" ? body.profile : "";
+      const pkg = typeof body.pkg === "string" ? body.pkg : "";
+      const profileRejection = nameRejection(profile, "profile 名");
+      const pkgRejection = nameRejection(pkg, "包名");
+      if (profileRejection !== undefined || pkgRejection !== undefined) {
+        // 白名单/注入防护：shell 元字符、空格、选项注入一律拒绝。
+        sendJson(res, 400, {
+          error: "NAME_INVALID",
+          detail: profileRejection ?? pkgRejection,
+        });
+        return;
+      }
+      // fail-closed 前置：审计通道不可用 = 动作先被拒绝（R7 同款口径）。
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，插件管理动作被拒绝（fail-closed）" });
+        return;
+      }
+      const args = ["plugin", "--profile", profile, action, pkg];
+      const result = await cliExecutor(args);
+      if (!result.ok) {
+        if (result.unavailable === true) {
+          sendJson(res, 503, { error: "CLI_WRAPPER_UNAVAILABLE", detail: "dsh CLI 不可用——fail-closed 如实呈现" });
+          return;
+        }
+        sendJson(res, 502, {
+          error: "CLI_COMMAND_FAILED",
+          exitCode: result.exitCode,
+          stderr: result.stderr,
+          detail: "dsh CLI 调用失败——透出退出码与 stderr，不伪造成功",
+        });
+        return;
+      }
+      // 管理动作映射平台 WORM 审计写入（policy-change；rawName=kernel-plugin/<pkg>）。
+      const audit = auditManagementAction(auditLog, auth.claims, {
+        rawName: `kernel-plugin/${pkg}`,
+        auditClass: "policy-change",
+      });
+      sendJson(res, 200, { action, profile, pkg, audit: { hash: audit.hash } });
       return;
     }
 
