@@ -1,5 +1,6 @@
 import type { AuditData, AuditEvent } from './audit';
 import type { Approval } from './approvals';
+import type { ExtensionsData } from './extensions';
 import type { OverviewData } from './overview';
 
 /**
@@ -165,3 +166,33 @@ export const MOCK_AUDIT: AuditData = (() => {
   });
   return { events: [...events].reverse(), chain: { total: events.length, headHash: prev } };
 })();
+
+/**
+ * MVP-3 扩展注册表占位数据（与 src/extensions/fixtures/ 同源）：
+ * 仅在 ops-bff 不可达时作为回退展示，UI 以「占位数据」徽标如实标注。
+ */
+export const MOCK_EXTENSIONS: ExtensionsData = {
+  extensions: [
+    {
+      manifest: {
+        id: 'demo-extension',
+        version: '0.1.0',
+        title: '示例扩展（占位扩展，演示扩展注册中心 MVP-1）',
+        nav: { group: '业务扩展', order: 1, routePrefix: '/ext/demo-extension' },
+        permissions: {
+          roles: ['ops-admin'],
+          sdkOperations: ['listWorkspaces', 'listApprovals', 'getUsage'],
+        },
+        mount: { kind: 'route' },
+        api: { baseUrl: '/api/ext/demo-extension/' },
+      },
+      integrityHash: 'sha512:占位（真实哈希由注册 API 入册时计算）',
+      deprecated: false,
+      registeredAt: '2026-10-24T17:00:00Z',
+    },
+  ],
+  rejected: [
+    { file: 'invalid-route-prefix.json', reasons: ['routePrefix 违反 R3：/ext/wrong-prefix'] },
+  ],
+  note: 'MVP-1 静态注册表：manifest 源 src/extensions/fixtures/（防腐白名单目录）；未注册/已拒绝扩展路由按 fail-closed 拒绝。',
+};

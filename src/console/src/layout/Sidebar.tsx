@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { listApprovals } from '../api/approvals';
+import { fetchExtensions } from '../api/extensions';
+import { MOCK_EXTENSIONS } from '../api/mock';
+import { useApi } from '../hooks/useApi';
 import { EXT_GROUP, Icon, PLATFORM_NAV } from '../nav';
 import { Link, useRouter } from '../router';
 
@@ -10,6 +13,7 @@ import { Link, useRouter } from '../router';
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { path } = useRouter();
   const pending = usePendingCount();
+  const extNav = useExtensionNav();
 
   const itemCls = (active: boolean) =>
     `group relative flex items-center gap-3 rounded-md px-3 py-2 text-app-muted hover:bg-app-hover hover:text-app-text ${
@@ -49,7 +53,9 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
 
         {/* 平台 / 业务分隔线（02 §7.1） */}
         <div className="my-3 border-t border-app-border" role="separator" />
-        <p className="px-3 pb-1 text-xs text-app-muted lg:hidden xl:block">业务扩展</p>
+        <p className="px-3 pb-1 text-xs text-app-muted lg:hidden xl:block">
+          业务扩展{extNav.mock ? '（占位数据）' : ''}
+        </p>
         <ul className="space-y-0.5">
           <li>
             <Link
@@ -65,10 +71,25 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
               </span>
             </Link>
           </li>
+          {/* 已注册扩展子项（注册中心动态驱动；lg 图标栏不展示子项） */}
+          {extNav.items.map((e) => (
+            <li key={e.id} className="lg:hidden xl:block">
+              <Link
+                to={e.routePrefix}
+                className={`block truncate rounded-md px-3 py-1.5 pl-9 text-xs text-app-muted hover:bg-app-hover hover:text-app-text ${
+                  isActive(e.routePrefix) ? 'text-app-accent' : ''
+                }`}
+                onClick={onClose}
+                title={e.title}
+              >
+                {e.title}
+              </Link>
+            </li>
+          ))}
         </ul>
       </nav>
       <p className="border-t border-app-border px-3 py-2 text-xs text-app-muted lg:hidden xl:block">
-        dsh-boot 运维管理台 · MVP-1
+        dsh-boot 运维管理台 · MVP-3
       </p>
     </aside>
   );
@@ -96,4 +117,18 @@ function usePendingCount(): number | null {
     };
   }, []);
   return pending;
+}
+
+/** 业务扩展分组子项：注册中心动态驱动；mock 数据时如实标注占位（分组标签后缀） */
+function useExtensionNav(): { items: { id: string; title: string; routePrefix: string }[]; mock: boolean } {
+  const { state } = useApi(() => fetchExtensions(), MOCK_EXTENSIONS);
+  if (state.kind === 'loading') return { items: [], mock: false };
+  return {
+    items: state.data.extensions.map((e) => ({
+      id: e.manifest.id,
+      title: e.manifest.title,
+      routePrefix: e.manifest.nav?.routePrefix ?? `/ext/${e.manifest.id}`,
+    })),
+    mock: state.kind === 'mock',
+  };
 }
