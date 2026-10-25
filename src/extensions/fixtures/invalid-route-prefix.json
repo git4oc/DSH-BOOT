@@ -1,9 +1,9 @@
 {
   "id": "invalid-route-prefix",
   "version": "0.1.0",
-  "title": "失效示例（故意违反 R3，演示 fail-closed 拒绝入册）",
+  "title": "失效示例（违反 R3）",
   "nav": {
-    "group": "业务扩展",
+    "group": "扩展",
     "order": 2,
     "routePrefix": "/ext/wrong-prefix"
   },
@@ -15,6 +15,7 @@
     "kind": "route"
   },
   "api": {
-    "baseUrl": "/api/ext/invalid-route-prefix/"
+    "baseUrl": "/api/ext/invalid-route-prefix/",
+    "upstream": "http://127.0.0.1:7301"
   }
 }

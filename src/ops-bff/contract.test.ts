@@ -14,6 +14,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,11 +51,11 @@ async function startServer(config: OpsBffConfig, auditLog?: OpsBffDeps["auditLog
   };
 }
 
-async function login(port: number, password: string, username = "ops-admin") {
+async function login(port: number, password: string, username = "ops-admin", role = "ops-admin") {
   const r = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, role }),
   });
   return { status: r.status, body: (await r.json()) as { token?: string; error?: string } };
 }
@@ -328,5 +329,244 @@ test("GET /api/audit/integrity → 200 哈希链连续 + WORM 内存态边界如
     assert.match(data.note ?? "", /内存态/, "持久性边界提示必须如实披露");
   } finally {
     await s.close();
+  }
+});
+
+// ── MVP-3 扩展注册 API + 资产反向代理（03-技术架构.md §3.3 R1-R7）────────────
+
+/** 合法 manifest 基线（全量 R1-R7 通过）。 */
+function validManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "sample-ext",
+    version: "0.1.0",
+    title: "样例扩展",
+    nav: { group: "扩展", order: 1, routePrefix: "/ext/sample-ext" },
+    permissions: { roles: ["ops-admin"], sdkOperations: ["listWorkspaces"] },
+    mount: { kind: "route" },
+    api: { baseUrl: "/api/ext/sample-ext/", upstream: "http://127.0.0.1:7301" },
+    ...overrides,
+  };
+}
+
+async function register(port: number, token: string, manifest: unknown) {
+  const r = await fetch(`http://127.0.0.1:${port}/api/extensions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(manifest),
+  });
+  return { status: r.status, body: (await r.json()) as { error?: string; reasons?: string[]; registered?: unknown } };
+}
+
+test("POST /api/extensions 无 token → 401（gate fail-closed）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/extensions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(validManifest()),
+    });
+    assert.equal(r.status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/extensions viewer 角色 → 403（注册仅 ops-admin，§3.3）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass", "viewer1", "ops-viewer");
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/extensions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${body.token}` },
+      body: JSON.stringify(validManifest()),
+    });
+    assert.equal(r.status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test("POST /api/extensions 注册成功 → 201 + GET 列表可见（内存注册表与 fixtures 合并，persisted:false 如实标注）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const reg = await register(s.port, body.token ?? "", validManifest());
+    assert.equal(reg.status, 201);
+    assert.ok(reg.body?.registered !== undefined, "注册成功返回入册条目");
+    const list = await fetch(`http://127.0.0.1:${s.port}/api/extensions`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await list.json()) as {
+      extensions: { manifest: { id: string }; source: string; integrityHash: string }[];
+      rejected: unknown[];
+      registry?: { persisted?: boolean; note?: string };
+    };
+    const sample = data.extensions.find((e) => e.manifest.id === "sample-ext");
+    assert.ok(sample, "注册的扩展必须在清单可见");
+    assert.equal(sample?.source, "registry");
+    assert.match(sample?.integrityHash ?? "", /^[0-9a-f]{128}$/, "入册即计算 sha512 完整性哈希（R7）");
+    assert.ok(data.extensions.length >= 2, "与 fixtures 合并展示");
+    assert.equal(data.registry?.persisted, false, "内存态注册表必须如实标注 persisted:false");
+    assert.match(data.registry?.note ?? "", /内存态/, "持久性边界必须如实披露");
+  } finally {
+    await s.close();
+  }
+});
+
+test("R1 非法 id → 422 EXT_ID_INVALID；同 id 同 version → 422 EXT_VERSION_DUPLICATE（不静默覆盖）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const invalid = await register(s.port, body.token ?? "", validManifest({ id: "Bad_Id!" }));
+    assert.equal(invalid.status, 422);
+    assert.ok(invalid.body?.reasons?.some((r) => r.startsWith("EXT_ID_INVALID")), "R1 拒绝原因码必须披露");
+    const duplicate = await register(s.port, body.token ?? "", validManifest({ id: "demo-extension", version: "0.1.0" }));
+    assert.equal(duplicate.status, 422);
+    assert.ok(duplicate.body?.reasons?.some((r) => r.startsWith("EXT_VERSION_DUPLICATE")), "fixtures 同 id 同 version 拒绝");
+  } finally {
+    await s.close();
+  }
+});
+
+test("R2 baseUrl 错误 → 422 EXT_API_PREFIX_INVALID；同 id 升级（版本只增）→ 201 不误报前缀冲突", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const invalid = await register(s.port, body.token ?? "", validManifest({ api: { baseUrl: "/api/wrong/", upstream: "http://127.0.0.1:7301" } }));
+    assert.equal(invalid.status, 422);
+    assert.ok(invalid.body?.reasons?.some((r) => r.startsWith("EXT_API_PREFIX_INVALID")));
+    const upgrade = await register(s.port, body.token ?? "", validManifest({
+      id: "demo-extension",
+      version: "0.2.0",
+      nav: { group: "扩展", order: 1, routePrefix: "/ext/demo-extension" },
+      api: { baseUrl: "/api/ext/demo-extension/", upstream: "http://127.0.0.1:7301" },
+    }));
+    assert.equal(upgrade.status, 201, "同 id 升级版本只增不改，不构成前缀冲突");
+  } finally {
+    await s.close();
+  }
+});
+
+test("R3 routePrefix 错误 → 422 EXT_ROUTE_INVALID", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const invalid = await register(s.port, body.token ?? "", validManifest({ nav: { group: "扩展", order: 1, routePrefix: "/ext/other" } }));
+    assert.equal(invalid.status, 422);
+    assert.ok(invalid.body?.reasons?.some((r) => r.startsWith("EXT_ROUTE_INVALID")));
+  } finally {
+    await s.close();
+  }
+});
+
+test("R4 未知角色 → 422 EXT_ROLE_UNKNOWN", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const invalid = await register(s.port, body.token ?? "", validManifest({ permissions: { roles: ["biz-admin"], sdkOperations: ["listWorkspaces"] } }));
+    assert.equal(invalid.status, 422);
+    assert.ok(invalid.body?.reasons?.some((r) => r.startsWith("EXT_ROLE_UNKNOWN")));
+  } finally {
+    await s.close();
+  }
+});
+
+test("R5 未知 SDK 操作 → 422 EXT_SDK_OPERATION_UNKNOWN", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const invalid = await register(s.port, body.token ?? "", validManifest({ permissions: { roles: ["ops-admin"], sdkOperations: ["deleteEverything"] } }));
+    assert.equal(invalid.status, 422);
+    assert.ok(invalid.body?.reasons?.some((r) => r.startsWith("EXT_SDK_OPERATION_UNKNOWN")));
+  } finally {
+    await s.close();
+  }
+});
+
+test("R6 iframe 缺 assetUrl → 422 EXT_MOUNT_INVALID；生产环境 http 资产 → 422 EXT_ASSET_INSECURE", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const noAsset = await register(s.port, body.token ?? "", validManifest({ mount: { kind: "iframe" } }));
+    assert.equal(noAsset.status, 422);
+    assert.ok(noAsset.body?.reasons?.some((r) => r.startsWith("EXT_MOUNT_INVALID")));
+    const previousEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const insecure = await register(s.port, body.token ?? "", validManifest({ mount: { kind: "iframe", assetUrl: "http://ext.example.com/app" } }));
+      assert.equal(insecure.status, 422);
+      assert.ok(insecure.body?.reasons?.some((r) => r.startsWith("EXT_ASSET_INSECURE")), "生产环境远程资产必须 https");
+    } finally {
+      if (previousEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousEnv;
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test("R7 审计通道不可用 → 503 AUDIT_WORM_UNAVAILABLE，注册不发生（fail-closed）", async () => {
+  const log = seededAuditLog();
+  log.available = false;
+  const s = await startServer(baseConfig(), log);
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const reg = await register(s.port, body.token ?? "", validManifest());
+    assert.equal(reg.status, 503);
+    assert.equal(reg.body?.error, "AUDIT_WORM_UNAVAILABLE");
+    const list = await fetch(`http://127.0.0.1:${s.port}/api/extensions`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await list.json()) as { extensions: { manifest: { id: string } }[] };
+    assert.ok(data.extensions.every((e) => e.manifest.id !== "sample-ext"), "注册失败不入册");
+  } finally {
+    await s.close();
+  }
+});
+
+test("GET /api/ext/<id>/* 未注册 → 404 fail-closed 不反代", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/ext/ghost-ext/asset.js`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await r.json()) as { error?: string };
+    assert.equal(r.status, 404);
+    assert.equal(data.error, "EXT_NOT_REGISTERED");
+  } finally {
+    await s.close();
+  }
+});
+
+test("GET /api/ext/<id>/* 已注册 → 反代上游响应 + 归因三元组头传播（§4.3）", async () => {
+  // 本地 upstream：响应固定内容并回显收到的归因头。
+  const seen: { id?: string; operator?: string; tenant?: string } = {};
+  const upstream = http.createServer((req, res) => {
+    seen.id = req.headers["x-ext-id"] as string | undefined;
+    seen.operator = req.headers["x-ext-operator"] as string | undefined;
+    seen.tenant = req.headers["x-ext-tenant"] as string | undefined;
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("upstream-ok");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const manifest = validManifest({ api: { baseUrl: "/api/ext/sample-ext/", upstream: `http://127.0.0.1:${upstreamPort}` } });
+    const reg = await register(s.port, body.token ?? "", manifest);
+    assert.equal(reg.status, 201);
+    const proxied = await fetch(`http://127.0.0.1:${s.port}/api/ext/sample-ext/asset.js?v=1`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    assert.equal(proxied.status, 200);
+    assert.equal(await proxied.text(), "upstream-ok", "反代返回上游响应");
+    assert.equal(seen.id, "sample-ext", "归因头 x-ext-id 随请求传播");
+    assert.equal(seen.operator, "ops-admin", "归因头 x-ext-operator 随请求传播");
+    assert.equal(seen.tenant, "default", "归因头 x-ext-tenant 随请求传播");
+  } finally {
+    await s.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });

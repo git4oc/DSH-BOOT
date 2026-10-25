@@ -1,5 +1,5 @@
 /**
- * ops-bff HTTP 服务（MVP-1 + MVP-2）：无状态 BFF，状态唯一事实源是平台控制面。
+ * ops-bff HTTP 服务（MVP-1/2/3）：无状态 BFF，状态唯一事实源是平台控制面。
  *
  * API 面（MVP-1 五件）：
  *   GET  /health                          健康端点（BFF 存活 + 平台控制面可达性 + 版本）
@@ -7,12 +7,16 @@
  *   GET  /api/overview                    关键指标聚合（会话/审批待决/配额，走平台 API）
  *   GET  /api/approvals                   审批收件箱（listApprovals 映射；fail-closed 不自动重试）
  *   POST /api/approvals/:id/decide        审批决策代理（decideApproval 映射；管理动作落 WORM 审计）
- *   GET  /api/extensions                  扩展注册中心 MVP-1（静态注册表，R1–R7 简化版 fail-closed）
+ *   GET  /api/extensions                  扩展注册中心清单（内存态与 fixtures 合并展示）
  *
  * API 面（MVP-2 审计检索台，只读，01-产品分析.md §2.3 P1）：
  *   GET  /api/audit                        审计事件检索（五元组审计键过滤；进程内 WORM 链，数据源如实标注）
  *   GET  /api/audit/export                 取证包导出（JSON|CSV + 完整性元数据；Content-Disposition 触发下载）
  *   GET  /api/audit/integrity              审计链完整性状态（哈希链重算 + WORM 内存态边界如实标注）
+ *
+ * API 面（MVP-3 扩展注册开放 + 资产反代，03-技术架构.md §3.3）：
+ *   POST /api/extensions                  注册 API（全量 R1-R7 fail-closed；ops-admin；WORM policy-change 审计）
+ *   GET  /api/ext/<id>/*                  扩展资产反向代理（未注册/已拒绝 → 404 fail-closed 不反代）
  *
  * 平台三种关系（03-技术架构.md §1.1，零 packages 改动）：
  *   SDK 操作消费 + JWT+RBAC 复用 + WORM 审计写入。
@@ -27,7 +31,13 @@ import {
 } from "./auth.ts";
 import { auditManagementAction, auditReady, createAuditLog } from "./audit.ts";
 import { auditIntegrity, forensicsCsv, searchAuditEvents, type AuditEventView, type AuditSearchFilters } from "./audit-api.ts";
-import { loadExtensionRegistry } from "./extensions.ts";
+import {
+  ExtensionRegistryStore,
+  loadExtensionRegistry,
+  validateManifest,
+  type OpsExtensionManifest,
+  type RegisteredExtension,
+} from "./extensions.ts";
 import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces } from "./platform.ts";
 import type { OpsBffConfig } from "./config.ts";
 
@@ -88,8 +98,10 @@ function readJsonBody(req: http.IncomingMessage): Promise<JsonBody | undefined> 
 export function createOpsBffServer(deps: OpsBffDeps): http.Server {
   const { config } = deps;
   const auditLog = deps.auditLog ?? createAuditLog();
+  const fixtures = loadExtensionRegistry(deps.fixturesDir);
+  const registry = new ExtensionRegistryStore();
   return http.createServer((req, res) => {
-    void handle(deps, auditLog, req, res).catch((error) => {
+    void handle(deps, auditLog, fixtures, registry, req, res).catch((error) => {
       sendJson(res, 500, { error: "INTERNAL", detail: String(error instanceof Error ? error.message : error) });
     });
   });
@@ -97,6 +109,8 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
   async function handle(
     deps: OpsBffDeps,
     auditLog: ReturnType<typeof createAuditLog>,
+    fixtures: ReturnType<typeof loadExtensionRegistry>,
+    registry: ExtensionRegistryStore,
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
@@ -210,14 +224,97 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
       return;
     }
 
-    // GET /api/extensions：扩展注册中心 MVP-1（静态注册表，R1–R7 简化版 fail-closed）。
+    // POST /api/extensions：注册 API（MVP-3，03-技术架构.md §3.3）。
+    // 全量 R1-R7 fail-closed 校验 → 入册 → WORM policy-change 审计（append 失败 = 注册回滚并拒绝）。
+    if (pathname === "/api/extensions" && req.method === "POST") {
+      if (auth.claims?.role !== "ops-admin") {
+        sendJson(res, 403, { error: "OPS_ROLE_FORBIDDEN", detail: "扩展注册仅 ops-admin 可执行（03-技术架构.md §3.3）" });
+        return;
+      }
+      // fail-closed 前置：审计通道不可用 = 注册先被拒绝（R7）。
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，注册被拒绝（R7 fail-closed）" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body === undefined) {
+        sendJson(res, 400, { error: "BODY_INVALID" });
+        return;
+      }
+      const manifest = body as unknown as OpsExtensionManifest;
+      const reasons = validateManifest(manifest, registry.state(fixtures.entries));
+      if (reasons.length > 0) {
+        sendJson(res, 422, { error: "EXT_REGISTRATION_REJECTED", reasons });
+        return;
+      }
+      const entry = registry.register(manifest);
+      try {
+        // 注册/升级动作 → 平台 WORM 审计（六类封闭集内 policy-change；rawName=ext-registry/<id>@<version>）。
+        auditManagementAction(auditLog, auth.claims, {
+          rawName: `ext-registry/${manifest.id}@${manifest.version}`,
+          auditClass: "policy-change",
+        });
+      } catch (error) {
+        // R7：WORM append 失败 → 注册回滚并拒绝，绝不出现"入册但没记上"。
+        registry.rollback(manifest.id);
+        sendJson(res, 503, {
+          error: "AUDIT_WORM_UNAVAILABLE",
+          detail: `WORM append 失败，注册已回滚并拒绝（R7）：${String(error instanceof Error ? error.message : error)}`,
+        });
+        return;
+      }
+      sendJson(res, 201, { registered: entry });
+      return;
+    }
+
+    // GET /api/extensions：注册中心清单（内存态与 fixtures 合并展示；persisted:false 如实标注）。
     if (pathname === "/api/extensions" && req.method === "GET") {
-      const registry = loadExtensionRegistry(deps.fixturesDir);
       sendJson(res, 200, {
-        extensions: registry.entries,
-        rejected: registry.rejected,
-        note: "MVP-1 静态注册表：manifest 源 src/extensions/fixtures/（防腐白名单）；注册 API 与反代在 M3。",
+        extensions: registry.list(fixtures.entries),
+        rejected: fixtures.rejected,
+        registry: {
+          persisted: false,
+          note: "注册表为内存态：进程重启丢失注册 API 写入的扩展（fixtures 静态示例除外）——如实标注，杜绝伪造持久化。",
+        },
       });
+      return;
+    }
+
+    // GET /api/ext/<id>/*：扩展资产反向代理（MVP-3）。
+    // 未注册/已退役 → 404 fail-closed 不反代；可见性按 permissions.roles 二次过滤（§3.3）。
+    const extMatch = pathname.match(/^\/api\/ext\/([^/]+)(\/.*)?$/);
+    if (extMatch !== null && (req.method === "GET" || req.method === "POST")) {
+      const extId = decodeURIComponent(extMatch[1] ?? "");
+      const entry: RegisteredExtension | undefined = registry.find(extId, fixtures.entries);
+      if (entry === undefined || entry.deprecated) {
+        sendJson(res, 404, { error: "EXT_NOT_REGISTERED", detail: `扩展 ${extId} 未注册或已退役——fail-closed 不反代` });
+        return;
+      }
+      if (auth.claims?.role !== undefined && !entry.manifest.permissions.roles.includes(auth.claims.role)) {
+        sendJson(res, 403, { error: "EXT_FORBIDDEN", detail: `扩展 ${extId} 可见角色：${entry.manifest.permissions.roles.join(", ")}` });
+        return;
+      }
+      const subPath = extMatch[2] ?? "/";
+      // 归因三元组随请求传播（03-技术架构.md §4.3：扩展 id/操作者/租户）。
+      const upstream = await fetch(`${entry.manifest.api.upstream}${subPath}${url.search}`, {
+        method: req.method,
+        headers: {
+          "x-ext-id": extId,
+          "x-ext-operator": auth.claims?.sub ?? "unknown",
+          "x-ext-tenant": auth.claims?.tenantId ?? "unknown",
+        },
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined);
+      if (upstream === undefined) {
+        sendJson(res, 502, {
+          error: "EXT_UPSTREAM_UNAVAILABLE",
+          detail: `扩展上游不可达（${entry.manifest.api.upstream}）——fail-closed 如实呈现，不伪造响应`,
+        });
+        return;
+      }
+      const upstreamBody = await upstream.text();
+      res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/octet-stream" });
+      res.end(upstreamBody);
       return;
     }
 
