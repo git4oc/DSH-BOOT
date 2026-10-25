@@ -10,9 +10,11 @@ export default defineConfig({
   server: {
     // 7301=dsh-boot 控制面、7302=已被占用——ops-console 专用端口 7312，冲突即报错不漂移
     // host:true 双栈绑定（IPv4+IPv6）：仅绑 ::1 时 IPv4 localhost 会 ECONNREFUSED
+    // allowedHosts：公网测试域名家族 *.lab.ihunt.top（frpc-dyn 隧道），Vite dev server 默认拒绝未知 Host
     host: true,
     port: 7312,
     strictPort: true,
+    allowedHosts: ['.lab.ihunt.top'],
     proxy: {
       '/api': {
         target: process.env.OPS_BFF_URL ?? 'http://127.0.0.1:7306',
