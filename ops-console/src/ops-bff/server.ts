@@ -575,7 +575,7 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
 
     // GET /api/upgrade-gates：升级门禁状态（数据源 = 仓库门禁证据工件，只读无改写入口）。
     if (pathname === "/api/upgrade-gates" && req.method === "GET") {
-      const candidates = [join(process.cwd(), "..", "evidence"), join(process.cwd(), "evidence")];
+      const candidates = [join(process.cwd(), ".."), process.cwd()];
       const repoRoot = candidates.find((candidate) => existsSync(candidate));
       if (repoRoot === undefined) {
         sendJson(res, 503, {
