@@ -1,6 +1,7 @@
 import type { AuditData, AuditEvent } from './audit';
 import type { Approval } from './approvals';
 import type { ExtensionsData } from './extensions';
+import type { KernelPluginsData } from './kernel-plugins';
 import type { OverviewData } from './overview';
 
 /**
@@ -195,4 +196,16 @@ export const MOCK_EXTENSIONS: ExtensionsData = {
     { file: 'invalid-route-prefix.json', reasons: ['routePrefix 违反 R3：/ext/wrong-prefix'] },
   ],
   note: 'MVP-1 静态注册表：manifest 源 src/extensions/fixtures/（防腐白名单目录）；未注册/已拒绝扩展路由按 fail-closed 拒绝。',
+};
+
+/**
+ * 内核插件占位数据（非实时）：仅在 ops-bff 不可达时作为回退展示，
+ * UI 以「占位数据」徽标如实标注（不伪造 CLI 操作结果）。
+ */
+export const MOCK_KERNEL_PLUGINS: KernelPluginsData = {
+  plugins: [
+    { name: 'dsh-plugin-web-shell', version: '0.1.0', source: 'profile:default' },
+    { name: 'dsh-plugin-observability', version: '0.1.0', source: 'profile:default' },
+  ],
+  note: 'MVP 占位数据（非实时）：内核插件清单由 dsh 官方 CLI 封装 API（t26）提供，ops-bff 就绪后接真。',
 };

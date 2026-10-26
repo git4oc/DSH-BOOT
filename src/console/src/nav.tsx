@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 
-/** 一级导航（9 + 1）：平台九项按值守频率递减排序，末尾为业务扩展分组位（02 §2.2） */
+/** 一级导航（10 + 1）：平台十项按值守频率递减排序，末尾为业务扩展分组位（02 §2.2） */
 export interface NavItem {
   key: string;
   label: string;
@@ -20,6 +20,7 @@ export const PLATFORM_NAV: NavItem[] = [
   { key: 'degradation', label: '降级', en: 'Degradation', path: '/degradation' },
   { key: 'upgrade-gates', label: '升级门禁', en: 'Upgrade Gates', path: '/upgrade-gates' },
   { key: 'domain-pool', label: '域池', en: 'Domain Pool', path: '/domain-pool' },
+  { key: 'plugins', label: '内核插件', en: 'Kernel Plugins', path: '/plugins' },
 ];
 
 export const EXT_GROUP = { key: 'extensions', label: '业务扩展', en: 'Extensions', path: '/extensions' };
@@ -111,6 +112,15 @@ export function Icon({ name, className }: { name: string; className?: string }) 
           <ellipse cx="12" cy="5.5" rx="7" ry="2.8" />
           <path d="M5 5.5v13c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-13" />
           <path d="M5 12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8" />
+        </g>
+      );
+      break;
+    case 'plugins':
+      shape = (
+        <g {...base}>
+          <rect x="3.5" y="8" width="6" height="8" rx="1.5" />
+          <rect x="14.5" y="8" width="6" height="8" rx="1.5" />
+          <path d="M9.5 12h5M6.5 8V5.5M17.5 8V5.5M6.5 16v2.5M17.5 16v2.5" />
         </g>
       );
       break;

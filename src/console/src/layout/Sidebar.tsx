@@ -7,7 +7,7 @@ import { EXT_GROUP, Icon, PLATFORM_NAV } from '../nav';
 import { Link, useRouter } from '../router';
 
 /**
- * 左侧导航 9 + 1（02 §2.2）：平台九项 + 末尾业务扩展分组位（分隔线区隔）。
+ * 左侧导航 10 + 1（02 §2.2）：平台十项 + 末尾业务扩展分组位（分隔线区隔）。
  * 三级折叠（02 §6.1）：xl 完整 240px / lg 图标栏 64px（悬停飞出） / md 以下 off-canvas。
  */
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
