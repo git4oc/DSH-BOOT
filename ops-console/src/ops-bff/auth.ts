@@ -18,7 +18,7 @@ import {
   verifyUserToken,
   type RbacPolicy,
   type UserTokenClaims,
-} from "../../../dsh-boot/packages/control-plane/src/identity-quota/identity.ts";
+} from "../../../packages/control-plane/src/identity-quota/identity.ts";
 import { timingSafeEqual } from "node:crypto";
 import type { OpsBffConfig } from "./config.ts";
 

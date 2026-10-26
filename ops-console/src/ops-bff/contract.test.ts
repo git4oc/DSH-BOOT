@@ -18,7 +18,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { WormAuditLog, type AuditEvent } from "../../../dsh-boot/packages/control-plane/src/session-ops/session-ops.ts";
+import { WormAuditLog, type AuditEvent } from "../../../packages/control-plane/src/session-ops/session-ops.ts";
 import { createOpsBffServer, type OpsBffDeps } from "./server.ts";
 import type { OpsBffConfig } from "./config.ts";
 

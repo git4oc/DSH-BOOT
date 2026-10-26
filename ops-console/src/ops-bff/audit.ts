@@ -15,8 +15,8 @@ import {
   WormAuditLog,
   type AuditEvent,
   type MinimalAuditClass,
-} from "../../../dsh-boot/packages/control-plane/src/session-ops/session-ops.ts";
-import type { UserTokenClaims } from "../../../dsh-boot/packages/control-plane/src/identity-quota/identity.ts";
+} from "../../../packages/control-plane/src/session-ops/session-ops.ts";
+import type { UserTokenClaims } from "../../../packages/control-plane/src/identity-quota/identity.ts";
 
 export function createAuditLog(): WormAuditLog {
   return new WormAuditLog();

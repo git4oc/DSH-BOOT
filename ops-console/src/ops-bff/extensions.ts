@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { OPERATION_IDS } from "../../../dsh-boot/packages/sdk/src/index.ts";
+import { OPERATION_IDS } from "../../../packages/sdk/src/index.ts";
 import { OPS_RBAC } from "./auth.ts";
 
 /** 扩展 manifest（声明式注册，业务功能唯一接入路径——防腐红线 2）。 */

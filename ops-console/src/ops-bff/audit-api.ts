@@ -16,7 +16,7 @@
  *   WORM 内存态持久性边界**如实标注**（00-管理后台设计方案.md §10 风险 2：
  *   内存态证据，进程重启失忆，导出请及时归档）。
  */
-import type { AuditEvent, WormAuditLog } from "../../../dsh-boot/packages/control-plane/src/session-ops/session-ops.ts";
+import type { AuditEvent, WormAuditLog } from "../../../packages/control-plane/src/session-ops/session-ops.ts";
 
 /** 审计检索过滤（五元组审计键 + 时间范围）。 */
 export interface AuditSearchFilters {
