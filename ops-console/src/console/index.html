@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>dsh-boot 运维管理台</title>
+    <script>
+      // 主题三态（02-信息架构与交互设计 §6.3）：localStorage（ui.theme）优先，默认跟随系统；
+      // 无 JS 环境保持亮色降级；React 挂载后由 ThemeProvider 接管。
+      (function () {
+        try {
+          var mode = localStorage.getItem('ui.theme') || 'system';
+          var dark =
+            mode === 'dark' ||
+            (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        } catch (e) {
+          /* localStorage 不可用：保持亮色 */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

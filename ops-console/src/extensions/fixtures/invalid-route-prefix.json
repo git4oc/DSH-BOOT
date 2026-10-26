@@ -1,0 +1,21 @@
+{
+  "id": "invalid-route-prefix",
+  "version": "0.1.0",
+  "title": "失效示例（违反 R3）",
+  "nav": {
+    "group": "扩展",
+    "order": 2,
+    "routePrefix": "/ext/wrong-prefix"
+  },
+  "permissions": {
+    "roles": ["ops-admin"],
+    "sdkOperations": ["listWorkspaces"]
+  },
+  "mount": {
+    "kind": "route"
+  },
+  "api": {
+    "baseUrl": "/api/ext/invalid-route-prefix/",
+    "upstream": "http://127.0.0.1:7301"
+  }
+}

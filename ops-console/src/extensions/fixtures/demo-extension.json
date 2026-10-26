@@ -1,0 +1,21 @@
+{
+  "id": "demo-extension",
+  "version": "0.1.0",
+  "title": "示例扩展（占位扩展）",
+  "nav": {
+    "group": "扩展",
+    "order": 1,
+    "routePrefix": "/ext/demo-extension"
+  },
+  "permissions": {
+    "roles": ["ops-admin"],
+    "sdkOperations": ["listWorkspaces", "listApprovals", "getUsage"]
+  },
+  "mount": {
+    "kind": "route"
+  },
+  "api": {
+    "baseUrl": "/api/ext/demo-extension/",
+    "upstream": "http://127.0.0.1:7301"
+  }
+}

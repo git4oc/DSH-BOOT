@@ -1,0 +1,19 @@
+{
+  "name": "dsh-boot-ops-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check:anti-corruption": "node tools/anti-corruption-check.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "node src/ops-bff/main.ts",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.4",
+    "typescript": "^5.6.0"
+  }
+}
