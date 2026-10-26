@@ -10,6 +10,9 @@ import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { PluginsPage } from './pages/PluginsPage';
+import { SessionsPage } from './pages/SessionsPage';
+import { UpgradeGatesPage } from './pages/UpgradeGatesPage';
+import { DegradationPage, DomainPoolPage, DsrPage, QuotaPage } from './pages/PlatformPages';
 import { EmptyState, PageHeader } from './ui/PageHeader';
 import { matchPath, RouterProvider, useRouter } from './router';
 
@@ -54,6 +57,12 @@ function Routes() {
   if (path === '/audit') return <AuditPage />;
   if (path === '/plugins') return <PluginsPage />;
   if (path === '/extensions' || path === '/ext') return <ExtensionsPage />;
+  if (path === '/sessions') return <SessionsPage />;
+  if (path === '/quota') return <QuotaPage />;
+  if (path === '/dsr') return <DsrPage />;
+  if (path === '/degradation') return <DegradationPage />;
+  if (path === '/upgrade-gates') return <UpgradeGatesPage />;
+  if (path === '/domain-pool') return <DomainPoolPage />;
   for (const [route, copy] of Object.entries(PLACEHOLDER_COPY)) {
     if (path === route) {
       return <PlaceholderPage title={copy.name} desc={copy.desc} capabilities={copy.capabilities} />;

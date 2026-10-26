@@ -17,6 +17,10 @@ export interface OpsBffConfig {
   readonly machineToken: string | undefined;
   /** 用户令牌 TTL（秒）。 */
   readonly userTokenTtlSeconds: number;
+  /** 扩展注册表持久化路径（MVP-4：文件背书，重启不丢；未注入 ⇒ 持久化关闭，persisted:false 如实标注）。 */
+  readonly registryPath: string | undefined;
+  /** 扩展嵌入令牌 TTL（秒；MVP-4 t30 短 TTL 缺省 300——只授权 /api/ext/<id>/* 资产路径）。 */
+  readonly embedTokenTtlSeconds: number;
   /** 部署环境（production 时扩展资产强制 https，R6 简化版）。 */
   readonly env: "development" | "production";
 }
@@ -31,6 +35,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OpsBffConfig {
     authPassword: env.OPS_AUTH_PASSWORD,
     machineToken: env.OPS_AUTH_TOKEN,
     userTokenTtlSeconds: 3600,
+    registryPath: env.OPS_EXTENSION_REGISTRY_PATH,
+    embedTokenTtlSeconds: 300,
     env: env.NODE_ENV === "production" ? "production" : "development",
   };
 }

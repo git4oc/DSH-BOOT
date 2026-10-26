@@ -34,8 +34,10 @@ function baseConfig(overrides: Partial<OpsBffConfig> = {}): OpsBffConfig {
     port: 0,
     authSecret: "test-secret",
     authPassword: "test-pass",
+    registryPath: undefined,
     machineToken: undefined,
     userTokenTtlSeconds: 3600,
+    embedTokenTtlSeconds: 300,
     env: "development",
     ...overrides,
   };

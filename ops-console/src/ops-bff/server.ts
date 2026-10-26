@@ -27,6 +27,8 @@
  *   SDK 操作消费 + JWT+RBAC 复用 + WORM 审计写入。
  */
 import http from "node:http";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import {
   authenticate,
   issueUserToken,
@@ -43,7 +45,9 @@ import {
   type OpsExtensionManifest,
   type RegisteredExtension,
 } from "./extensions.ts";
-import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces } from "./platform.ts";
+import { decideApproval, getPlatformHealth, getUsage, listApprovals, listWorkspaces, callPlatform } from "./platform.ts";
+import { buildSessionIndex } from "./sessions.ts";
+import { listGateStatuses } from "./upgrade-gates.ts";
 import {
   addKernelPlugin,
   defaultCliExecutor,
@@ -494,6 +498,96 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
       return;
     }
 
+    // GET /api/sessions：自建会话索引（MVP-1 前置工程；服务端分页 + 必选时间范围）。
+    // 平台 /v1/sessions 优先；dev 桩不可用 → 回退审计事件聚合视图（数据源如实标注）。
+    if (pathname === "/api/sessions" && req.method === "GET") {
+      const atFrom = parseEpoch(url.searchParams.get("atFrom"));
+      const atTo = parseEpoch(url.searchParams.get("atTo"));
+      if (atFrom === undefined || atTo === undefined) {
+        sendJson(res, 400, { error: "TIMERANGE_REQUIRED", detail: "atFrom 与 atTo（epoch ms）必填——会话检索必选时间范围（02 §3.2）" });
+        return;
+      }
+      const page = Math.max(1, parseEpoch(url.searchParams.get("page")) ?? 1);
+      const pageSize = Math.min(100, Math.max(1, parseEpoch(url.searchParams.get("pageSize")) ?? 20));
+      const platform = await callPlatform<unknown>(config, "/v1/sessions", { method: "GET" });
+      if (platform.ok) {
+        sendJson(res, 200, { source: "platform-api", total: 0, page, pageSize, sessions: platform.body });
+        return;
+      }
+      if (!auditReady(auditLog)) {
+        sendJson(res, 503, { error: "AUDIT_WORM_UNAVAILABLE", detail: "审计通道不可用，会话索引被拒绝（fail-closed）" });
+        return;
+      }
+      const index = buildSessionIndex(auditLog, { atFrom, atTo, page, pageSize });
+      sendJson(res, 200, index);
+      return;
+    }
+
+    // GET /api/quota：配额与计费（getUsage 映射 GET /v1/usage；fail-closed 不伪造）。
+    if (pathname === "/api/quota" && req.method === "GET") {
+      const result = await getUsage(config);
+      if (!result.ok) {
+        sendJson(res, 502, platformUnavailable(result, "/v1/usage", config.platformBaseUrl));
+        return;
+      }
+      sendJson(res, 200, result.body);
+      return;
+    }
+
+    // GET /api/domain-pool：隔离域池（listWorkspaces 映射 GET /v1/workspaces；fail-closed 不伪造）。
+    if (pathname === "/api/domain-pool" && req.method === "GET") {
+      const result = await listWorkspaces(config);
+      if (!result.ok) {
+        sendJson(res, 502, platformUnavailable(result, "/v1/workspaces", config.platformBaseUrl));
+        return;
+      }
+      sendJson(res, 200, result.body);
+      return;
+    }
+
+    // GET /api/dsr：DSR 请求（SDK 34 操作无 DSR 查询操作——如实呈现缺能力，不伪造）。
+    if (pathname === "/api/dsr" && req.method === "GET") {
+      const result = await callPlatform<unknown>(config, "/v1/dsr", { method: "GET" });
+      if (!result.ok) {
+        sendJson(res, 502, {
+          ...platformUnavailable(result, "/v1/dsr", config.platformBaseUrl),
+          detail: "SDK 34 操作不含 DSR 查询操作（00-管理后台设计方案.md §7 实测发现）——缺能力 = 如实等待平台需求流程扩 API，不伪造数据。",
+        });
+        return;
+      }
+      sendJson(res, 200, result.body);
+      return;
+    }
+
+    // GET /api/degradation：降级状态（SDK 无降级查询操作——如实呈现缺能力，不伪造）。
+    if (pathname === "/api/degradation" && req.method === "GET") {
+      const result = await callPlatform<unknown>(config, "/v1/degradation", { method: "GET" });
+      if (!result.ok) {
+        sendJson(res, 502, {
+          ...platformUnavailable(result, "/v1/degradation", config.platformBaseUrl),
+          detail: "SDK 34 操作不含降级状态查询操作——缺能力 = 如实等待平台需求流程扩 API，不伪造数据。",
+        });
+        return;
+      }
+      sendJson(res, 200, result.body);
+      return;
+    }
+
+    // GET /api/upgrade-gates：升级门禁状态（数据源 = 仓库门禁证据工件，只读无改写入口）。
+    if (pathname === "/api/upgrade-gates" && req.method === "GET") {
+      const candidates = [join(process.cwd(), "..", "evidence"), join(process.cwd(), "evidence")];
+      const repoRoot = candidates.find((candidate) => existsSync(candidate));
+      if (repoRoot === undefined) {
+        sendJson(res, 503, {
+          error: "GATE_EVIDENCE_UNAVAILABLE",
+          detail: "门禁证据工件不可读（evidence/ 不在预期路径）——fail-closed 不伪造门禁状态",
+        });
+        return;
+      }
+      sendJson(res, 200, listGateStatuses(repoRoot));
+      return;
+    }
+
     sendJson(res, 404, { error: "NOT_FOUND", path: pathname });
   }
 }
@@ -517,7 +611,7 @@ function parseEpoch(raw: string | null): number | undefined {
 }
 
 /** 平台调用失败的诚实响应（含 dev 环境差异标注，不伪造）。 */
-function platformUnavailable(result: { status: number; transportError?: string }, path: string, platformBaseUrl: string): unknown {
+function platformUnavailable(result: { status: number; transportError?: string }, path: string, platformBaseUrl: string): Record<string, unknown> {
   return {
     error: "PLATFORM_UNAVAILABLE",
     platformStatus: result.status,

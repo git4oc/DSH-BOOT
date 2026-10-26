@@ -19,7 +19,7 @@ import {
   type RbacPolicy,
   type UserTokenClaims,
 } from "../../../packages/control-plane/src/identity-quota/identity.ts";
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { OpsBffConfig } from "./config.ts";
 
 /**
@@ -103,4 +103,69 @@ export function authenticate(config: OpsBffConfig, token: string | undefined): A
   const allowed = rbacCheck(OPS_RBAC, claims.role, { scenario: "ops-console" });
   if (!allowed.allowed) return { ok: false, reason: allowed.reason };
   return { ok: true, claims };
+}
+
+// ─────────────────────────── 扩展嵌入令牌（MVP-4 t30） ───────────────────────────
+//
+// 浏览器动态 import()（扩展内容槽加载扩展模块）无法附加 Authorization 头，扩展资产路径
+// /api/ext/<id>/* 因此增加**嵌入令牌**通道：短 TTL（缺省 300s）、HS256 签名、绑定
+// extId（换路径即失效）、typ=ext-embed（与用户令牌互不可用）。签发仅经已鉴权的
+// GET /api/extensions/:id/embed-token；校验 fail-closed：签名/过期/typ/extId 任一不符拒绝。
+
+function base64url(input: Buffer): string {
+  return input.toString("base64url");
+}
+
+/** 签发扩展嵌入令牌（短 TTL、绑定 extId；secret 未配置时抛错，路由前置 503 拦截）。 */
+export function issueEmbedToken(config: OpsBffConfig, extId: string, sub: string, role: string): string {
+  if (!config.authSecret) throw new Error("OPS_AUTH_SECRET 未注入，嵌入令牌通道不可用");
+  const header = base64url(Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8"));
+  const payload = base64url(
+    Buffer.from(
+      JSON.stringify({
+        typ: "ext-embed",
+        extId,
+        sub,
+        role,
+        exp: Math.floor(Date.now() / 1000) + config.embedTokenTtlSeconds,
+      }),
+      "utf8",
+    ),
+  );
+  const signature = createHmac("sha256", config.authSecret).update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${signature}`;
+}
+
+export type EmbedTokenVerification =
+  | { ok: true; sub: string; role: string }
+  | { ok: false; reason: string };
+
+/** 校验扩展嵌入令牌（fail-closed：签名 timing-safe / typ / extId 绑定 / 过期任一不符拒绝）。 */
+export function verifyEmbedToken(token: string | undefined, secret: string | undefined, extId: string): EmbedTokenVerification {
+  if (!token || token.length === 0) return { ok: false, reason: "EMBED_TOKEN_MISSING" };
+  if (!secret) return { ok: false, reason: "EMBED_TOKEN_CHANNEL_UNCONFIGURED" };
+  const parts = token.split(".");
+  if (parts.length !== 3) return { ok: false, reason: "EMBED_TOKEN_MALFORMED" };
+  const [header, payload, signature] = parts;
+  const expected = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  const provided = Buffer.from(signature, "utf8");
+  const required = Buffer.from(expected, "utf8");
+  if (provided.length !== required.length || !timingSafeEqual(provided, required)) {
+    return { ok: false, reason: "EMBED_TOKEN_SIGNATURE_INVALID" };
+  }
+  let claims: { typ?: string; extId?: string; sub?: string; role?: string; exp?: number };
+  try {
+    claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as typeof claims;
+  } catch {
+    return { ok: false, reason: "EMBED_TOKEN_MALFORMED" };
+  }
+  if (claims.typ !== "ext-embed") return { ok: false, reason: "EMBED_TOKEN_TYPE_INVALID" };
+  if (claims.extId !== extId) return { ok: false, reason: "EMBED_TOKEN_EXT_MISMATCH" };
+  if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now()) {
+    return { ok: false, reason: "EMBED_TOKEN_EXPIRED" };
+  }
+  if (typeof claims.sub !== "string" || typeof claims.role !== "string") {
+    return { ok: false, reason: "EMBED_TOKEN_MALFORMED" };
+  }
+  return { ok: true, sub: claims.sub, role: claims.role };
 }
