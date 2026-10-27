@@ -17,7 +17,8 @@ export interface SessionIndexPage {
   total: number;
   page: number;
   pageSize: number;
-  sessions: SessionIndexEntry[];
+  /** 双形状：平台源为 openapi Session[]（sessionId/workspaceId/...），自建索引为聚合条目——前端防御渲染。 */
+  sessions: unknown[];
 }
 
 /** 会话索引：atFrom/atTo（epoch ms）必填（BFF 400 TIMERANGE_REQUIRED）。 */

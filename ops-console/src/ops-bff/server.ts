@@ -511,7 +511,15 @@ export function createOpsBffServer(deps: OpsBffDeps): http.Server {
       const pageSize = Math.min(100, Math.max(1, parseEpoch(url.searchParams.get("pageSize")) ?? 20));
       const platform = await callPlatform<unknown>(config, "/v1/sessions", { method: "GET" });
       if (platform.ok) {
-        sendJson(res, 200, { source: "platform-api", total: 0, page, pageSize, sessions: platform.body });
+        // 平台响应形状归一：openapi 契约是 Page + {items: Session[]}——归一为数组供前端表格渲染，
+        // 防止对象直塞 sessions 字段导致前端 .map 崩溃白屏（ENG-064 实测修复）。
+        const raw = platform.body as { items?: unknown } | unknown[] | undefined;
+        const items = Array.isArray(raw)
+          ? raw
+          : Array.isArray((raw as { items?: unknown })?.items)
+            ? ((raw as { items: unknown[] }).items)
+            : [];
+        sendJson(res, 200, { source: "platform-api", total: items.length, page, pageSize, sessions: items });
         return;
       }
       if (!auditReady(auditLog)) {
