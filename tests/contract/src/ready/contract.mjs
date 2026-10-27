@@ -296,6 +296,84 @@ async function main() {
     await stub.close();
   }
 
+  // ── 9b. ENG-064：/v1 业务会话面（管理后台 MVP-4/5 真数据；contracts/openapi.json 契约对齐）──
+  {
+    const stub = createGatewayStub({
+      port: 0,
+      seedProfile: {
+        profileId: "dev-seed",
+        trainVersion: "0",
+        tenantId: "dev-tenant",
+        isolationGroupId: "dev-isolation",
+        presetId: "dev-preset",
+        workspaces: [{ workspaceId: "dev-ws", root: "/workspace", writable: true }],
+      },
+    });
+    const port = await listenStub(stub);
+    const base = `http://127.0.0.1:${port}`;
+    // GET /v1/workspaces：种子工作区（Page + Workspace 必填面）
+    const wsRes = await fetch(`${base}/v1/workspaces`);
+    const wsBody = await wsRes.json();
+    const wsOk =
+      wsRes.status === 200 &&
+      wsBody.hasMore === false &&
+      Array.isArray(wsBody.items) &&
+      wsBody.items.length === 1 &&
+      wsBody.items[0].workspaceId === "dev-ws" &&
+      wsBody.items[0].tenantId === "dev-tenant" &&
+      typeof wsBody.items[0].createdAt === "string";
+    record(
+      "V1-WORKSPACES-SEED",
+      wsOk,
+      `GET /v1/workspaces=${wsRes.status}，Page.hasMore=${wsBody.hasMore}，items=${wsBody.items?.length}，Workspace 必填面（workspaceId/tenantId/name/writable/createdAt）齐=${wsOk}（ENG-064）`,
+    );
+    // POST /v1/sessions：创建会话（Session 必填面：sessionId/workspaceId/presetId/status/createdAt）
+    const createRes = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "dev-ws", presetId: "dev-preset" }),
+    });
+    const createBody = await createRes.json();
+    const createOk =
+      createRes.status === 200 &&
+      typeof createBody.sessionId === "string" &&
+      createBody.workspaceId === "dev-ws" &&
+      createBody.presetId === "dev-preset" &&
+      createBody.status === "creating" &&
+      typeof createBody.createdAt === "string";
+    record(
+      "V1-SESSION-CREATE",
+      createOk,
+      `POST /v1/sessions=${createRes.status}，sessionId=${createBody.sessionId}，status=${createBody.status}（Session 必填面对齐 openapi）=${createOk}（ENG-064）`,
+    );
+    // GET /v1/sessions：列表含刚创建的会话
+    const listRes = await fetch(`${base}/v1/sessions`);
+    const listBody = await listRes.json();
+    const listed = listBody.items?.some((s) => s.sessionId === createBody.sessionId);
+    record(
+      "V1-SESSIONS-LIST",
+      listRes.status === 200 && listed,
+      `GET /v1/sessions=${listRes.status}，items 含新建会话=${listed}（ENG-064）`,
+    );
+    // GET /v1/usage：种子用量（items + reconciliation 必填面）
+    const usageRes = await fetch(`${base}/v1/usage`);
+    const usageBody = await usageRes.json();
+    const usageOk =
+      usageRes.status === 200 &&
+      Array.isArray(usageBody.items) &&
+      usageBody.items.every((it) => ["workspace", "user", "scenario", "connector"].includes(it.dim)) &&
+      usageBody.items.every((it) => typeof it.reconciled === "boolean") &&
+      typeof usageBody.reconciliation?.windowEnd === "string" &&
+      typeof usageBody.reconciliation?.diffUnder === "number" &&
+      typeof usageBody.reconciliation?.diffOver === "number";
+    record(
+      "V1-USAGE-SEED",
+      usageOk,
+      `GET /v1/usage=${usageRes.status}，items=${usageBody.items?.length}（dim 封闭集 + reconciled），reconciliation 必填面（windowEnd/diffUnder/diffOver）齐=${usageOk}（ENG-064）`,
+    );
+    await stub.close();
+  }
+
   // ── 10. P0-1a：审计数组有界——超限淘汰最旧 + 淘汰计数可观察（诚实披露）──────
   {
     const totalBefore = getTokenAudits().length;

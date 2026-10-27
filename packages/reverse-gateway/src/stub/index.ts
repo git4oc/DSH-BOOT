@@ -85,6 +85,8 @@ export function createGatewayStub(options: StubOptions): GatewayStub {
   const attributionHeaderNames = options.attributionHeaderNames ?? ["x-ov-turn-id", "x-ov-attribution"];
   let attest = createAttestStub(options.seedProfile, options.initialKnobs ?? {});
   let knobs: FaultKnobs = { ...(options.initialKnobs ?? {}) };
+  // ENG-064：/v1 业务会话面内存态（dev 桩，重启即复位——诚实标注，非持久化）
+  const sessions: Array<{ sessionId: string; workspaceId: string; presetId: string; status: string; createdAt: string }> = [];
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -125,6 +127,78 @@ export function createGatewayStub(options: StubOptions): GatewayStub {
       knobs = {};
       attest = createAttestStub(options.seedProfile, {}); // 复位 attest 的强制覆盖
       sendJson(res, 200, { knobs });
+      return;
+    }
+
+    // ENG-064：/v1 业务会话面（管理后台 MVP-4/5 真数据；contracts/openapi.json 契约对齐）。
+    // dev 桩内种子状态：workspaces 来自 seedProfile，sessions/usage 内存态（重启即复位，如实标注）。
+    const seed = options.seedProfile as {
+      workspaces?: Array<{ workspaceId: string; writable?: boolean }>;
+      tenantId?: string;
+      isolationGroupId?: string;
+      presetId?: string;
+    };
+    if (pathname === "/v1/workspaces" && req.method === "GET") {
+      const items = (seed.workspaces ?? []).map((ws) => ({
+        workspaceId: ws.workspaceId,
+        tenantId: seed.tenantId ?? "dev-tenant",
+        isolationGroupId: seed.isolationGroupId,
+        name: ws.workspaceId,
+        writable: ws.writable ?? true,
+        createdAt: new Date().toISOString(),
+      }));
+      sendJson(res, 200, { hasMore: false, items });
+      return;
+    }
+    if (pathname === "/v1/sessions" && req.method === "POST") {
+      let raw = "";
+      try {
+        raw = await readBody(req);
+      } catch {
+        sendJson(res, 413, { error: "BODY_TOO_LARGE" });
+        return;
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      } catch {
+        sendJson(res, 400, { error: "BAD_JSON" });
+        return;
+      }
+      const workspaceId = typeof parsed.workspaceId === "string" ? parsed.workspaceId : "";
+      const presetId = typeof parsed.presetId === "string" ? parsed.presetId : (seed.presetId ?? "dev-preset");
+      if (workspaceId.length === 0) {
+        sendJson(res, 400, { error: "WORKSPACE_REQUIRED", detail: "workspaceId 必填（openapi 契约）" });
+        return;
+      }
+      const session = {
+        sessionId: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        workspaceId,
+        presetId,
+        status: "creating" as const,
+        createdAt: new Date().toISOString(),
+      };
+      sessions.push(session);
+      sendJson(res, 200, session);
+      return;
+    }
+    if (pathname === "/v1/sessions" && req.method === "GET") {
+      sendJson(res, 200, { hasMore: false, items: sessions });
+      return;
+    }
+    if (pathname === "/v1/usage" && req.method === "GET") {
+      const windowEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      sendJson(res, 200, {
+        items: [
+          { dim: "workspace", key: seed.tenantId ?? "dev-tenant", tokensIn: 0, tokensOut: 0, cachedTokens: 0, cost: 0, reconciled: true },
+        ],
+        reconciliation: {
+          windowEnd,
+          diffUnder: 0,
+          diffOver: 0,
+          note: "对账只能发现『不一致』，不能发现『伪造』（必填边界声明）",
+        },
+      });
       return;
     }
 
