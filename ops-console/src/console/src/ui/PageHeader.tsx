@@ -25,9 +25,9 @@ export function DataSourceBadge({
     <Badge
       tone="warning"
       dot
-      title={`ops-bff 未连接——当前为占位数据，非实时${detail ? `（${detail}）` : ''}`}
+      title={`API 调用失败——当前为占位数据，非实时${detail ? `（${detail}）` : ''}`}
     >
-      占位数据（未连接 ops-bff）
+      占位数据（实时数据不可用）
       {onRetry && (
         <button type="button" onClick={onRetry} className="ml-1 underline decoration-dotted">
           重试
