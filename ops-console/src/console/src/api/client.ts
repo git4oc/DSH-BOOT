@@ -68,6 +68,12 @@ export async function fetchJson<T>(path: string, init?: RequestInit, timeoutMs =
       } catch {
         /* 非 JSON 错误体：保留默认消息 */
       }
+      if (res.status === 401 && window.location.pathname !== '/login') {
+        // 会话过期（401）：清除本地令牌并回登录页重新登录，而非各页挂"占位数据"徽标。
+        // 登录接口自身的 401（凭据错误）不触发——此时已在 /login 路径，错误由表单如实呈现。
+        clearToken();
+        window.location.assign('/login');
+      }
       throw new ApiError(res.status, code, message);
     }
     return (await res.json()) as T;
