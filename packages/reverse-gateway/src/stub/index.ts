@@ -465,11 +465,11 @@ export function createGatewayStub(options: StubOptions): GatewayStub {
   };
 }
 
-/** 监听并返回实际端口。 */
-export function listenStub(stub: GatewayStub): Promise<number> {
+/** 监听并返回实际端口。host 缺省 127.0.0.1；dev 拓扑跨容器可达传 0.0.0.0（ENG-064）。 */
+export function listenStub(stub: GatewayStub, host = "127.0.0.1"): Promise<number> {
   return new Promise((resolve, reject) => {
     stub.server.once("error", reject);
-    stub.server.listen(stub.port, "127.0.0.1", () => {
+    stub.server.listen(stub.port, host, () => {
       const address = stub.server.address();
       resolve(typeof address === "object" && address ? address.port : stub.port);
     });

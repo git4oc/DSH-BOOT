@@ -18,7 +18,7 @@ const stub = createGatewayStub({
   attributionHeaderNames: ["x-ov-turn-id", "x-ov-attribution"],
 });
 
-const actualPort = await listenStub(stub);
+const actualPort = await listenStub(stub, process.env.DSH_GATEWAY_HOST ?? "127.0.0.1"); // ENG-064：跨容器可达传 0.0.0.0
 const statePath = join(here, ".gateway.json");
 writeFileSync(statePath, JSON.stringify({ pid: process.pid, port: actualPort }));
 
