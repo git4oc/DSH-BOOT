@@ -26,15 +26,24 @@ export function listGateStatuses(repoRoot: string): { gates: readonly GateStatus
   for (let i = 1; i <= 6; i += 1) {
     const gate = `GATE-00${i}`;
     const dir = join(evidenceDir, gate);
-    const reportPath = join(dir, `${gate.toLowerCase()}-report.json`);
+    // 证据命名不统一（GATE-001 report / GATE-002 summary）——多候选如实探测
+    const reportPath = [`gate00${i}-report.json`, `gate00${i}-summary.json`]
+      .map((name) => join(dir, name))
+      .find((path) => existsSync(path));
     let evidenceAvailable = false;
     let verdict = "no-evidence";
     let at = "";
-    if (existsSync(reportPath)) {
+    if (reportPath !== undefined) {
       try {
-        const parsed = JSON.parse(readFileSync(reportPath, "utf8")) as { verdict?: string; at?: string };
-        verdict = parsed.verdict ?? "unknown";
-        at = parsed.at ?? "";
+        // 证据工件字段差异（report: verdict/at；summary: conclusion/ranAt）——统一映射
+        const parsed = JSON.parse(readFileSync(reportPath, "utf8")) as {
+          verdict?: string;
+          conclusion?: string;
+          at?: string;
+          ranAt?: string;
+        };
+        verdict = parsed.verdict ?? parsed.conclusion ?? "unknown";
+        at = parsed.at ?? parsed.ranAt ?? "";
         evidenceAvailable = true;
       } catch {
         verdict = "evidence-unreadable";
