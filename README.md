@@ -234,6 +234,7 @@ DSH-BOOT **不 import DSH 内核源码**——内核以**运行时**形式与平
 
 ## 文档
 
+- [完整说明](docs/完整说明.md) — **从这开始**：三层架构、平台能力、五步开发业务系统、信任模型、部署与发现、已知边界
 - [工程手册](docs/ENGINEERING-HANDBOOK.md) — 权威顺序、门禁速查、缺口台账、变更记录（贡献者必读）
 - [规格总纲](spec/00-规格总纲.md) — 规格集入口
 - [故障域矩阵](docs/reliability/failure-domain-matrix.md) / [降级阶梯](docs/reliability/degradation-ladder.md) / [DSR 清单](docs/security/dsr-inventory-and-proof.md)
