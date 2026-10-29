@@ -371,6 +371,44 @@ async function main() {
       usageOk,
       `GET /v1/usage=${usageRes.status}，items=${usageBody.items?.length}（dim 封闭集 + reconciled），reconciliation 必填面（windowEnd/diffUnder/diffOver）齐=${usageOk}（ENG-064）`,
     );
+    // ENG-065：记忆命名空间按调用方分区——session 创建注入 caller 命名空间（先红后绿）
+    const nsARes = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "dev-ws", caller: "alice" }),
+    });
+    const nsABody = await nsARes.json();
+    const nsAOk = nsARes.status === 200 && nsABody.memoryNamespace === "viking://user/alice/";
+    record(
+      "V1-SESSION-MEMORY-NS",
+      nsAOk,
+      `POST /v1/sessions(caller=alice)=${nsARes.status}，memoryNamespace=${nsABody.memoryNamespace}（调用方分区）=${nsAOk}（ENG-065）`,
+    );
+    // fail-closed：caller 为空串 → 400（缺省不传保持向后兼容，dev 共享命名空间）
+    const nsInvalid = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "dev-ws", caller: "" }),
+    });
+    const invalidOk = nsInvalid.status === 400;
+    record(
+      "V1-SESSION-MEMORY-NS-FAILCLOSED",
+      invalidOk,
+      `POST /v1/sessions(caller=空)=${nsInvalid.status}，fail-closed 拒绝=${invalidOk}（ENG-065）`,
+    );
+    // 隔离：不同调用方命名空间不同（A 的记忆物理上进不了 B 的检索范围）
+    const nsBRes = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "dev-ws", caller: "bob" }),
+    });
+    const nsBBody = await nsBRes.json();
+    const isoOk = nsBRes.status === 200 && nsABody.memoryNamespace !== nsBBody.memoryNamespace;
+    record(
+      "V1-SESSION-MEMORY-NS-ISOLATION",
+      isoOk,
+      `alice=${nsABody.memoryNamespace} ≠ bob=${nsBBody.memoryNamespace}，跨用户互不可见=${isoOk}（ENG-065）`,
+    );
     await stub.close();
   }
 

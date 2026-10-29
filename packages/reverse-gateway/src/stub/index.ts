@@ -171,12 +171,32 @@ export function createGatewayStub(options: StubOptions): GatewayStub {
         sendJson(res, 400, { error: "WORKSPACE_REQUIRED", detail: "workspaceId 必填（openapi 契约）" });
         return;
       }
+      // ENG-065：记忆命名空间按调用方分区——caller 非空 ⇒ 注入 viking://user/{caller}/；
+      // caller 空串 ⇒ 400 fail-closed（拒绝路径，不静默降级到共享命名空间）；
+      // caller 缺省 ⇒ 保持向后兼容（dev 共享命名空间，无 memoryNamespace 字段）。
+      const caller = typeof parsed.caller === "string" ? parsed.caller : undefined;
+      if (caller !== undefined && caller.length === 0) {
+        sendJson(res, 400, {
+          error: "CALLER_INVALID",
+          detail: "caller 为空——记忆命名空间分区要求非空调用方标识（ENG-065 fail-closed）",
+        });
+        return;
+      }
+      if (caller !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(caller)) {
+        sendJson(res, 400, {
+          error: "CALLER_INVALID",
+          detail: "caller 须为 [A-Za-z0-9_-]{1,64}（ENG-065 防御）",
+        });
+        return;
+      }
+      const memoryNamespace = caller !== undefined ? `viking://user/${caller}/` : undefined;
       const session = {
         sessionId: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         workspaceId,
         presetId,
         status: "creating" as const,
         createdAt: new Date().toISOString(),
+        ...(memoryNamespace !== undefined ? { memoryNamespace } : {}),
       };
       sessions.push(session);
       sendJson(res, 200, session);
