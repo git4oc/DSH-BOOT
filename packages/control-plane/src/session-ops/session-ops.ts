@@ -123,10 +123,40 @@ export interface AuditEvent {
   readonly at: number;
 }
 
+/** 磁盘 sink（ENG-066 落盘：append 失败 ⇒ fail-closed；readAll ⇒ 重启恢复源）。部署者提供文件实现。 */
+export interface WormDiskSink {
+  append(line: string): void;
+  readAll(): readonly string[];
+}
+
 export class WormAuditLog {
   private readonly chain: { event: AuditEvent; hash: string }[] = [];
+  private readonly sink?: WormDiskSink;
   /** WORM 不可用 ⇒ fail-closed：拒绝该动作（`SEC-070` 口径）。 */
   public available = true;
+
+  constructor(sink?: WormDiskSink) {
+    this.sink = sink;
+    if (!sink) return;
+    // ENG-066 重启恢复：从 sink 重建链 + 哈希链逐条重算；篡改/撕裂 ⇒ fail-closed（可用=false，撕裂尾不返回）。
+    try {
+      let previous = "GENESIS";
+      for (const line of sink.readAll()) {
+        const parsed = JSON.parse(line) as { event: AuditEvent; hash: string };
+        const hash = createHash("sha256").update(`${previous}|${JSON.stringify(parsed.event)}`, "utf8").digest("hex");
+        if (hash !== parsed.hash) {
+          this.available = false;
+          this.chain.length = 0;
+          return;
+        }
+        this.chain.push({ event: parsed.event, hash });
+        previous = hash;
+      }
+    } catch {
+      this.available = false;
+      this.chain.length = 0;
+    }
+  }
 
   append(event: AuditEvent): { appended: true; hash: string } {
     if (!this.available) {
@@ -134,6 +164,15 @@ export class WormAuditLog {
     }
     const previous = this.chain.length > 0 ? this.chain[this.chain.length - 1].hash : "GENESIS";
     const hash = createHash("sha256").update(`${previous}|${JSON.stringify(event)}`, "utf8").digest("hex");
+    // ENG-066：先落盘再进内存链——sink 写入失败 ⇒ 可用性降级 + 拒绝（记不下即拒绝，SEC-069/070）。
+    if (this.sink) {
+      try {
+        this.sink.append(JSON.stringify({ event, hash }));
+      } catch {
+        this.available = false;
+        throw new Error("AUDIT_WORM_UNAVAILABLE: 落盘失败——记不下即拒绝该动作（ENG-066）");
+      }
+    }
     this.chain.push({ event, hash });
     return { appended: true, hash };
   }

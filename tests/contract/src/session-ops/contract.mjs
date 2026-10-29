@@ -189,3 +189,36 @@ test("P4-6: 会话索引有界（P0-1c）——INDEX_MAX_PER_TENANT 超限按 re
   assert.equal(router.evictSession(route, "s-cap-nope"), false); // 不存在的会话
   assert.equal(router.evictSession({ tenantId: "tenant-none", isolationGroupId: "ig" }, "s-x"), false); // 未知路由键
 });
+
+test("P4-7: WORM 落盘——磁盘 sink 追加 + 重启恢复 + 篡改检测 fail-closed（ENG-066）", () => {
+  const base = { tenantId: "t1", isolationGroupId: "ig1", workspaceId: "ws1", agentId: "a1", serverName: "github-mcp", rawName: "create_issue" };
+  // 内存 sink（磁盘文件的测试替身：append 失败抛错 = 记不下即拒绝）
+  const lines = [];
+  const sink = {
+    append(line) { lines.push(line); },
+    readAll() { return lines; },
+  };
+  const log = new WormAuditLog(sink);
+  log.append({ auditClass: "approval", ...base, at: 1 });
+  log.append({ auditClass: "tool-verdict", ...base, at: 2 });
+  // 落盘每条一行：event + hash
+  assert.equal(lines.length, 2);
+  const parsed = lines.map((l) => JSON.parse(l));
+  assert.equal(parsed[0].event.at, 1);
+  assert.equal(parsed[0].hash.length, 64);
+  // 重启恢复：新实例从 sink 重建链，哈希链重算通过
+  const restored = new WormAuditLog(sink);
+  const pack = restored.exportForensicsPack();
+  assert.equal(pack.events.length, 2);
+  assert.equal(pack.verify(), true);
+  // 篡改检测：改一条 → 恢复时哈希不匹配 → fail-closed（可用 = false，撕裂尾不返回）
+  const tampered = JSON.parse(lines[0]);
+  tampered.event.at = 999;
+  lines[0] = JSON.stringify(tampered);
+  const bad = new WormAuditLog(sink);
+  assert.equal(bad.available, false);
+  assert.throws(() => bad.append({ auditClass: "approval", ...base, at: 3 }), /AUDIT_WORM_UNAVAILABLE/);
+  // 记不下即拒绝：sink 写入失败 → append 抛错（SEC-069/070）
+  const failing = new WormAuditLog({ sink: { append() { throw new Error("EACCES"); }, readAll() { return []; } } });
+  assert.throws(() => failing.append({ auditClass: "approval", ...base, at: 1 }), /AUDIT_WORM_UNAVAILABLE/);
+});
