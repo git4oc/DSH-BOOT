@@ -1,0 +1,23 @@
+{
+  "id": "docs-links-extension",
+  "version": "0.1.0",
+  "title": "文档链接扩展示例",
+  "nav": {
+    "group": "扩展",
+    "order": 2,
+    "routePrefix": "/ext/docs-links-extension"
+  },
+  "permissions": {
+    "roles": ["ops-admin"]
+  },
+  "mount": {
+    "kind": "route"
+  },
+  "api": {
+    "baseUrl": "/api/ext/docs-links-extension/",
+    "upstream": "http://127.0.0.1:7301"
+  },
+  "links": [
+    { "label": "系统架构蓝图", "url": "https://example.com/architecture" }
+  ]
+}

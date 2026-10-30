@@ -144,6 +144,29 @@ test("GET /api/extensions 有 token → 200：合法 manifest 入册 + 非法 R3
   }
 });
 
+test("ENG-067: 扩展清单 links 声明——合法透传 + javascript: 注入 R8 拒绝（fail-closed）", async () => {
+  const s = await startServer(baseConfig());
+  try {
+    const { body } = await login(s.port, "test-pass");
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/extensions`, {
+      headers: { authorization: `Bearer ${body.token}` },
+    });
+    const data = (await r.json()) as {
+      extensions: { manifest: { id: string; links?: { label: string; url: string }[] } }[];
+      rejected: { file: string; reasons: string[] }[];
+    };
+    assert.equal(r.status, 200);
+    const linksExt = data.extensions.find((e) => e.manifest.id === "docs-links-extension");
+    assert.ok(linksExt, "合法 links manifest 入册");
+    assert.equal(linksExt.manifest.links?.[0]?.url, "https://example.com/architecture", "links 原样透传");
+    const bad = data.rejected.find((x) => x.file.includes("invalid-links"));
+    assert.ok(bad, "javascript: 注入的 links manifest 必须拒绝");
+    assert.ok(bad.reasons.some((x) => x.includes("R8")), "拒绝原因披露 R8");
+  } finally {
+    await s.close();
+  }
+});
+
 test("GET /api/approvals 平台不可达 → 502 PLATFORM_UNAVAILABLE（fail-closed 不伪造）", async () => {
   const s = await startServer(baseConfig());
   try {

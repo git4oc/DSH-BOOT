@@ -59,6 +59,8 @@ export interface OpsExtensionManifest {
     /** 扩展 BFF 上游（反代目标）：仅允许内网地址。 */
     readonly upstream: string;
   };
+  /** 扩展声明的文档/页面链接（ENG-067：≤8 项，url 仅 http(s)——校验规则 R8）；控制台 fail-closed 渲染。 */
+  readonly links?: readonly { readonly label: string; readonly url: string }[];
 }
 
 /** 入册条目（R7：入册即计算 manifest sha512 完整性哈希）。 */
@@ -210,6 +212,26 @@ export function validateManifest(manifest: OpsExtensionManifest, state: Registry
     const sandbox = manifest.mount.sandbox;
     if (sandbox !== undefined && SANDBOX_FORBIDDEN.some((forbidden) => sandbox.includes(forbidden))) {
       reasons.push("EXT_MOUNT_INVALID（R6：sandbox 不弱于保守默认——禁 allow-same-origin/allow-top-navigation）");
+    }
+  }
+  // ── R8：links 声明——label 非空、url 仅 http(s)（防 javascript: 注入）、总数 ≤ 8（ENG-067）。
+  if (manifest.links !== undefined) {
+    if (!Array.isArray(manifest.links) || manifest.links.length > 8) {
+      reasons.push("EXT_LINKS_INVALID（R8：links 为数组且 ≤ 8 项）");
+    } else {
+      for (const link of manifest.links) {
+        if (typeof link?.label !== "string" || link.label.length === 0 || link.label.length > 64) {
+          reasons.push("EXT_LINKS_INVALID（R8：links[].label 必填且 ≤64 字符）");
+          break;
+        }
+        if (
+          typeof link?.url !== "string" ||
+          !(link.url.startsWith("http://") || link.url.startsWith("https://"))
+        ) {
+          reasons.push("EXT_LINKS_INVALID（R8：links[].url 仅允许 http(s)——防 javascript: 注入）");
+          break;
+        }
+      }
     }
   }
   return reasons;

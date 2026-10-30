@@ -1,0 +1,23 @@
+{
+  "id": "invalid-links",
+  "version": "0.1.0",
+  "title": "非法链接扩展示例",
+  "nav": {
+    "group": "扩展",
+    "order": 3,
+    "routePrefix": "/ext/invalid-links"
+  },
+  "permissions": {
+    "roles": ["ops-admin"]
+  },
+  "mount": {
+    "kind": "route"
+  },
+  "api": {
+    "baseUrl": "/api/ext/invalid-links/",
+    "upstream": "http://127.0.0.1:7301"
+  },
+  "links": [
+    { "label": "注入", "url": "javascript:alert(1)" }
+  ]
+}

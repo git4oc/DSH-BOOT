@@ -11,6 +11,8 @@ export interface ExtensionManifest {
   api?: { baseUrl?: string };
   /** 任务契约 embed.entry（动态加载扩展模块）；与 mount.assetUrl 等价处理 */
   embed?: { type?: string; entry?: string };
+  /** 扩展模块声明的文档/页面链接（如系统架构蓝图）；fail-closed 仅渲染显式声明项 */
+  links?: { label: string; url: string }[];
 }
 
 export interface RegisteredExtension {
@@ -72,6 +74,14 @@ function normalizeManifest(raw: unknown): ExtensionManifest | null {
     },
     api: { baseUrl: str(api.baseUrl) || undefined },
     embed: embed ? { type: str(embed.type) || undefined, entry: str(embed.entry) || undefined } : undefined,
+    links: Array.isArray(r.links)
+      ? (r.links as unknown[])
+          .map((l) => {
+            const rec = asRecord(l) ?? {};
+            return { label: str(rec.label), url: str(rec.url) };
+          })
+          .filter((l): l is { label: string; url: string } => Boolean(l.label && l.url))
+      : undefined,
   };
 }
 

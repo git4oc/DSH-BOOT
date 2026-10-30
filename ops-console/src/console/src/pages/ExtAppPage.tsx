@@ -77,6 +77,21 @@ function ExtensionSlot({ manifest }: { manifest: ExtensionManifest }) {
           )}
           ）——内容槽按 fail-closed 留空，不伪造扩展内容。
         </p>
+        {(manifest.links ?? []).length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {manifest.links!.map((l) => (
+              <a
+                key={l.url}
+                href={l.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded border border-app-border px-2 py-1 text-sm hover:bg-app-hover"
+              >
+                {l.label} ↗
+              </a>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
