@@ -15,3 +15,7 @@ DSH企业级技术方案设计.md
 DSH架构多角色评审汇总.md
 archive/
 
+
+# dev 拓扑运行时产物（dev:up 生成）
+dev/.gateway.json
+dev/.dev-up-timing.json
