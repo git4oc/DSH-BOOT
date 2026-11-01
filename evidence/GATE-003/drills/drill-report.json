@@ -23,7 +23,7 @@
         "ledgerBlocked": true
       },
       "missingInfra": null,
-      "ranAt": "2026-10-07T12:40:59.968Z"
+      "ranAt": "2026-10-15T08:01:56.085Z"
     },
     {
       "drill": "DRL-02",
@@ -55,7 +55,7 @@
         }
       },
       "missingInfra": null,
-      "ranAt": "2026-10-07T12:40:59.971Z"
+      "ranAt": "2026-10-15T08:01:56.088Z"
     },
     {
       "drill": "DRL-05",
@@ -68,7 +68,7 @@
         "auditRetained": 10
       },
       "missingInfra": null,
-      "ranAt": "2026-10-07T12:40:59.971Z"
+      "ranAt": "2026-10-15T08:01:56.088Z"
     },
     {
       "drill": "DRL-03",
@@ -76,7 +76,7 @@
       "verdict": "blocked",
       "detail": "连接器控制器状态机与重连预算逻辑属核内组件（REL-022/023），未 vendor（D-13）——无法诚实演练",
       "missingInfra": "vendored connector controller",
-      "ranAt": "2026-10-07T12:40:59.971Z"
+      "ranAt": "2026-10-15T08:01:56.088Z"
     },
     {
       "drill": "DRL-04",
@@ -84,7 +84,7 @@
       "verdict": "blocked",
       "detail": "降级阶梯（L1→L1b→L3）转移与错误预算记账属核内行为（REL-044/045），网关桩旋钮可注入 5xx 但域内降级反应无核内组件不可观测（D-13）",
       "missingInfra": "vendored degradation ladder",
-      "ranAt": "2026-10-07T12:40:59.971Z"
+      "ranAt": "2026-10-15T08:01:56.088Z"
     },
     {
       "drill": "DRL-06",
@@ -92,7 +92,7 @@
       "verdict": "blocked",
       "detail": "多节点/多 AZ 拓扑与跨 AZ 快照恢复需真实部署环境（REL-060/061/062），单进程沙箱无节点/ AZ 概念",
       "missingInfra": "multi-node topology",
-      "ranAt": "2026-10-07T12:40:59.971Z"
+      "ranAt": "2026-10-15T08:01:56.088Z"
     }
   ],
   "passCount": 3,

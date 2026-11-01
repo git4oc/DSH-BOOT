@@ -1,12 +1,12 @@
 {
   "gate": "GATE-001",
   "verdict": "pass",
-  "at": "2026-10-07T04:11:41.150Z",
+  "at": "2026-10-15T08:00:14.528Z",
   "checks": [
     {
       "name": "dev.up.elapsed",
       "verdict": "pass",
-      "detail": "topology ready in 255ms (limit 300000ms, ENG-042 判据②)"
+      "detail": "topology ready in 256ms (limit 300000ms, ENG-042 判据②)"
     },
     {
       "name": "gateway.self.routes",
@@ -31,7 +31,7 @@
     {
       "name": "knob.ttfb",
       "verdict": "pass",
-      "detail": "TTFB delay 400ms observed 410ms → triggers T_m path (ENG-043 判据②)"
+      "detail": "TTFB delay 400ms observed 414ms → triggers T_m path (ENG-043 判据②)"
     },
     {
       "name": "knob.aborted",
